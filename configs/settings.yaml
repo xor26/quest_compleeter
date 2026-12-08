@@ -1,0 +1,48 @@
+# wowbot configuration. Validated by wowbot.config.Settings (pydantic).
+# Unknown keys are ignored; bad values fail fast at load time.
+
+capture:
+  backend: mss            # mss | bettercam
+  monitor: 2              # mss monitor index (0 = all monitors; 2 = primary, where the game runs)
+  region: null            # [left, top, width, height]; null = whole monitor
+  target_fps: 60
+  downscale: 1.0
+
+window:
+  title: "World of Warcraft"
+  require_foreground: true
+
+perception:
+  detector: yolo          # nameplates | yolo
+  nameplates:
+    hsv_lower: [0, 120, 90]
+    hsv_upper: [12, 255, 255]
+    min_aspect: 3.5       # width / height; nameplates are wide, effects are not
+    max_aspect: 9.0
+    min_area: 400
+    max_area: 40000
+    min_fill: 0.55        # fraction of bbox that is solid bar color
+    persist_frames: 3     # must appear in N of the last...
+    persist_window: 5     # ...M frames to survive false-positive filtering
+  yolo:
+    model_path: best.pt   # trained checkpoint at the project root
+    confidence: 0.4
+    device: cuda
+
+control:
+  keybinds:
+    target: tab
+    rotation: ["1", "2", "3"]
+  key_hold_ms: [40, 90]   # [min, max] hold duration per press
+  reaction_ms: [120, 220]
+  gcd_ms: 1500
+  jitter_sigma: 0.25      # log-normal sigma for human-like timing
+
+safety:
+  dry_run: true           # NEVER flip to false on a retail account casually
+  kill_hotkey: f12
+  max_runtime_min: 30
+
+telemetry:
+  enabled: true
+  dir: data/telemetry

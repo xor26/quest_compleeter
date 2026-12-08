@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wowbot"
+version = "0.1.0"
+description = "Computer-vision driven World of Warcraft automation (spec-first scaffold)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.26",
+    "opencv-python>=4.9",
+    "mss>=9.0",
+    "pydantic>=2.6",
+    "PyYAML>=6.0",
+    "pydirectinput>=1.0.4; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+# Faster DXGI desktop-duplication capture (maintained fork of dxcam).
+capture-dx = ["bettercam>=1.0"]
+# Neural detector, swapped in for the classical nameplate detector later.
+yolo = ["ultralytics>=8.2"]
+# Name/level OCR for classified nameplates (reaction hue needs no extra).
+# rapidocr-onnxruntime, not the umbrella rapidocr: the latter depends on
+# opencv-python-headless, which would clobber the GUI build the preview needs.
+ocr = ["rapidocr-onnxruntime>=1.2", "onnxruntime>=1.17"]
+dev = ["pytest>=8.0", "ruff>=0.5"]
+
+[project.scripts]
+wowbot = "wowbot.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wowbot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+# Personal utility scripts in the repo root, not part of wowbot.
+extend-exclude = [
+    "download_with_proxy.py",
+    "proxy_test.py",
+    "toolbox_feed.py",
+    "organize_frames.py",
+]
