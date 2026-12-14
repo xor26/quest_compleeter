@@ -52,19 +52,44 @@ window stops the bot; Ctrl+C in the terminal works too. If the window says
 
 ### Performance
 
-The game itself keeps the GPU busy, so GPU inference queues behind its frames
-(~480 ms/frame at `imgsz: 1280`, i.e. ~2 fps). The shipped defaults run YOLO on
-CPU at `imgsz: 960` (~100 ms/frame, ~10 fps, mAP50 0.98 vs 0.99 at 1280). Names
-and levels are **on**: the OCR engine is preloaded at startup (one-time ~1.7 s
-before capture), and each read is paced 3 s apart (a read costs ~0.8 s of CPU
-with the game running) so the loop stays at ~8 fps. Other knobs in
+The game keeps the GPU at ~99 % and most CPU cores busy, so detection runs on
+CPU and has to share it. Measured offline with `tools/bench_detection.py`
+(a YOLOv8n-size stand-in model, 3440x1440 frames, `imgsz: 960` -> 960x416 input,
+16 busy-loop processes on a
+20-core Linux machine standing in for the game; re-run it on your PC):
+
+| backend | threads | p50 | fps |
+|---|---|---|---|
+| PyTorch `.pt` (ultralytics) | 2-all | 250-930 ms | 0.8-3 |
+| ONNX Runtime `.onnx` | 4 | 46 ms | 20 |
+| OpenVINO `*_openvino_model` | 4 | 28 ms | 34 |
+
+PyTorch's CPU threads stall when they are preempted, which matches the
+~2.5 fps seen live. Recommended setup:
+
+```powershell
+pip install -e ".[export,openvino]"
+python tools/export_model.py                  # best.onnx + best_openvino_model/
+python tools/validate_model.py --model best_openvino_model --device cpu   # mAP50 within 0.01 of best.pt
+python tools/bench_detection.py --model best_openvino_model --threads 2,4,6 --load 8
+```
+
+Then set `perception.yolo.model_path: best_openvino_model` (or `best.onnx`)
+and `perception.yolo.threads` to the fastest row. Other knobs in
 `configs/settings.yaml`:
 
-- `perception.yolo.imgsz: 640` — ~40 ms/frame (~20 fps) but mAP50 drops to 0.91.
-- `perception.yolo.device: cuda, imgsz: 640` — ~12 ms/frame if the game is
-  GPU-idle or FPS-capped; otherwise highly variable.
-- `perception.ocr: false` — reaction-only targeting if you want the last bit
-  of frame rate (names/levels then stay unset).
+- `perception.ocr_mode: fast` - OCR reads ~10x cheaper (the stock text
+  detector enlarges every plate crop ~2.3x). Switch after
+  `tools/review_classification.py` shows the same names/levels as `full`.
+- `perception.ocr_threads` (default 1), `capture.target_fps` (default 20),
+  `capture.region: window` (capture only the game's client area),
+  `capture.backend: bettercam` (DXGI, `pip install -e ".[capture-dx]"`),
+  `preview.fps` (default 15).
+- `perception.ocr: false` - reaction-only targeting, no names/levels.
+
+The preview HUD's second line shows the median time per stage
+(`age | pre | infer | post | cls | dec | prev`); the full p50/p95 table is
+logged when the bot stops.
 
 ## Tools
 
@@ -73,6 +98,8 @@ python tools/collect_data.py --minutes 1 --interval 0.5   # capture frames + man
 python tools/resize_frames.py                             # re-size existing frames/ to 1280x544
 python tools/validate_model.py                            # best.pt metrics + overlay review (val_review.html)
 python tools/replay.py                                    # offline replay harness
+python tools/export_model.py                              # best.pt -> ONNX / OpenVINO
+python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency under CPU load
 ```
 
 ## Spec-driven workflow

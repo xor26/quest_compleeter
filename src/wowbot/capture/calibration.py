@@ -28,10 +28,43 @@ def is_foreground(hwnd: int) -> bool:
     return int(ctypes.windll.user32.GetForegroundWindow()) == hwnd
 
 
+def _ensure_dpi_aware() -> None:
+    """Make window geometry come back in physical pixels (what capture sees).
+
+    Without this, a display at 125-150 % scaling reports logical sizes. mss
+    sets the same awareness on import; doing it here too keeps the helpers
+    correct on their own. Best-effort: older Windows lacks shcore.
+    """
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+    except (AttributeError, OSError):
+        pass
+
+
 def client_rect(hwnd: int) -> tuple[int, int, int, int]:
-    """Return (left, top, width, height) of the window's client area, in screen px."""
+    """Return (left, top, width, height) of the window's client area, in screen px.
+
+    ``GetClientRect`` alone is relative to the window (left/top are always 0);
+    ``ClientToScreen`` moves the origin to virtual-screen coordinates, the
+    space mss captures in.
+    """
     if not _IS_WINDOWS:
         raise RuntimeError("client_rect is Windows-only")
+    _ensure_dpi_aware()
     rect = wintypes.RECT()
     ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rect))
-    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+    origin = wintypes.POINT(0, 0)
+    ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    return origin.x, origin.y, rect.right - rect.left, rect.bottom - rect.top
+
+
+def window_region(title: str) -> tuple[int, int, int, int] | None:
+    """Client rect of the window titled ``title``, or None if it is not found
+    (or minimized: a minimized window has an empty client area)."""
+    hwnd = find_window(title)
+    if hwnd is None:
+        return None
+    left, top, width, height = client_rect(hwnd)
+    if width <= 0 or height <= 0:
+        return None
+    return left, top, width, height
