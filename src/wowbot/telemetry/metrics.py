@@ -24,12 +24,14 @@ STAGES: tuple[str, ...] = (
     "infer",
     "postprocess",
     "classify",
+    "bridge",
     "decide",
     "preview",
 )
 
 # Short names for the one-line HUD (the full table goes to the log).
 _HUD_NAMES: dict[str, str] = {
+    "bridge": "brg",
     "capture_age": "age",
     "preprocess": "pre",
     "infer": "infer",

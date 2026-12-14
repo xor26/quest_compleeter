@@ -34,7 +34,8 @@ export = ["ultralytics>=8.2", "onnx>=1.15", "onnxslim>=0.1", "openvino>=2024.0"]
 # rapidocr-onnxruntime, not the umbrella rapidocr: the latter depends on
 # opencv-python-headless, which would clobber the GUI build the preview needs.
 ocr = ["rapidocr-onnxruntime>=1.2", "onnxruntime>=1.17"]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+# lupa runs the bridge addon's Lua in tests (tests/test_bridge_addon.py).
+dev = ["pytest>=8.0", "ruff>=0.5", "lupa>=2.0"]
 
 [project.scripts]
 wowbot = "wowbot.__main__:main"
