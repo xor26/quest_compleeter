@@ -21,6 +21,7 @@ from .config import Settings
 from .control.hotkeys import HotkeyListener, game_is_elevated_over_us
 from .control.input import InputController
 from .control.safety import Safety
+from .perception.bridge import BridgeReader, hud_text
 from .perception.classify import Classifier
 from .perception.detector import make_detector
 from .preview import PreviewWindow
@@ -96,6 +97,9 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
     hotkeys.start()
     _arm_check(safety, hotkeys, cfg.window.title)
     metrics = LatencyTracker()
+    bridge = BridgeReader.from_config(cfg.bridge, cfg.wow.client) if cfg.bridge.enabled else None
+    if bridge is not None:
+        log.info("bridge: expecting the %s client's strip", cfg.wow.client)
     window = (
         PreviewWindow(max_width=cfg.preview.max_width, fps=cfg.preview.fps) if preview else None
     )
@@ -144,7 +148,17 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
             t2 = time.perf_counter()
             stages["classify"] = (t2 - t1) * 1000.0
 
-            state = GameState(timestamp=ts, targets=list(targets))
+            reading = bridge.read(image, ts) if bridge is not None else None
+            t_bridge = time.perf_counter()
+            if bridge is not None:
+                stages["bridge"] = (t_bridge - t2) * 1000.0
+            t2 = t_bridge
+
+            state = GameState(
+                timestamp=ts,
+                targets=list(targets),
+                player=reading.player if reading is not None else None,
+            )
             action = brain.tick(state)
             if action is not None:
                 controller.perform(action)
@@ -161,6 +175,11 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                         (255, 255, 255),
                     ),
                     (metrics.hud_line(), (200, 200, 200)),
+                    (
+                        hud_text(reading),
+                        (0, 220, 255) if reading is not None and not reading.online
+                        else (200, 255, 200),
+                    ),
                     _mode_line(safety),
                 ]
                 if not window.show(image, targets, hud):

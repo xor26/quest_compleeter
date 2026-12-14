@@ -130,6 +130,39 @@ class PreviewConfig(BaseModel):
     max_width: int = Field(default=1600, gt=0)
 
 
+class WowConfig(BaseModel):
+    # Which client the bot plays: vanilla = 1.12.1, tbc = 2.4.3, wotlk = 3.3.5a.
+    # The bridge refuses a strip painted by a different client.
+    client: Literal["vanilla", "tbc", "wotlk"] = "wotlk"
+    # Interface/AddOns of that client; used by tools/install_addon.py.
+    addons_dir: str | None = None
+    # Client locale; zone names in the bridge's zone table are in this language.
+    locale: str = "enUS"
+
+
+class BridgeConfig(BaseModel):
+    """The QuestCompleeterBridge addon strip (addon/README.md)."""
+
+    enabled: bool = False
+    # Up to 8 spell names (as in the spellbook, client language) whose
+    # cooldowns the addon reports, in rotation order.
+    spells: list[str] = Field(default_factory=list, max_length=8)
+    # A spell with no cooldown of its own, used to read the global cooldown.
+    gcd_spell: str | None = None
+    # Spell used for the target-in-range check (2.4.3 / 3.3.5a).
+    range_spell: str | None = None
+    # 1.12.1 has no IsSpellInRange: action bar slot (1..120) holding a ranged spell.
+    range_action_slot: int | None = Field(default=None, ge=1, le=120)
+    block_px: int = Field(default=4, ge=1, le=16)
+    offset: tuple[int, int] = (0, 0)  # strip offset from the top-left, screen px
+    # Top-left area of the captured frame searched for the strip.
+    search: tuple[int, int] = (400, 120)
+    # Bridge is offline after this many consecutive frames without a valid
+    # strip, or when the frame counter has not changed for stale_s seconds.
+    offline_after_frames: int = Field(default=5, gt=0)
+    stale_s: float = Field(default=1.0, gt=0)
+
+
 class TelemetryConfig(BaseModel):
     enabled: bool = True
     dir: str = "data/telemetry"
@@ -143,6 +176,8 @@ class Settings(BaseModel):
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     preview: PreviewConfig = Field(default_factory=PreviewConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    wow: WowConfig = Field(default_factory=WowConfig)
+    bridge: BridgeConfig = Field(default_factory=BridgeConfig)
 
 
 def load_config(path: str | Path = "configs/settings.yaml") -> Settings:

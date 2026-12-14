@@ -72,3 +72,23 @@ telemetry:
 preview:
   fps: 15                 # repaint cap; window events are still polled every frame
   max_width: 1600
+
+wow:
+  client: wotlk           # vanilla (1.12.1) | tbc (2.4.3) | wotlk (3.3.5a)
+  addons_dir: null        # e.g. "C:/WoW335/Interface/AddOns" (tools/install_addon.py)
+  locale: enUS
+
+bridge:
+  # QuestCompleeterBridge addon: install with
+  #   python tools/install_addon.py --client wotlk
+  # then set enabled: true. The HUD shows BRIDGE OFFLINE until the strip decodes.
+  enabled: false
+  spells: []              # up to 8 spellbook names, client language, rotation order
+  gcd_spell: null         # a spell without its own cooldown (reads the GCD)
+  range_spell: null       # tbc/wotlk: spell for the in-range check
+  range_action_slot: null # vanilla: action bar slot (1-120) holding a ranged spell
+  block_px: 4
+  offset: [0, 0]
+  search: [400, 120]      # top-left area searched for the strip, px
+  offline_after_frames: 5
+  stale_s: 1.0

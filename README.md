@@ -100,7 +100,18 @@ python tools/validate_model.py                            # best.pt metrics + ov
 python tools/replay.py                                    # offline replay harness
 python tools/export_model.py                              # best.pt -> ONNX / OpenVINO
 python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency under CPU load
+python tools/install_addon.py --client wotlk --addons-dir <AddOns>  # bridge addon (vanilla|tbc|wotlk)
 ```
+
+## Bridge addon
+
+`addon/QuestCompleeterBridge` paints the player's state (HP, power, target,
+cooldowns, range, map position, zone, facing, last UI error) into a 104 px
+strip at the top-left of the screen; the bot decodes it every frame. It
+supports the 1.12.1, 2.4.3 and 3.3.5a clients. Install it per client with
+`tools/install_addon.py`, set `wow.client` and `bridge.enabled: true`, and
+check `/qcb selftest` in game: the HUD shows `SELFTEST OK`. Format and Lua
+rules: `addon/README.md`.
 
 ## Spec-driven workflow
 

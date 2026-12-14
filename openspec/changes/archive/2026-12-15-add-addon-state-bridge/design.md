@@ -47,13 +47,13 @@ The bot captures the screen with mss (later bettercam). Nameplate CV stays the w
 
    Where facing is unavailable, consumers (navigation, combat) estimate it from position changes while moving forward. That is their job, not the bridge's.
 
-7. **Encoding.** A row of N square blocks, each `block_px` (default 4 px at UI scale 1) wide, anchored `TOPLEFT` of `UIParent` at a fixed pixel offset and set to ignore UI scale (`SetScale(1/UIParent:GetEffectiveScale())`). Each block carries 3 bytes in R, G, B. To survive gamma and colour-space rounding, values are written as multiples of 4 (6 usable bits per channel) and decoded by rounding to the nearest multiple. Block 0 is a fixed magic colour; the last block is a checksum (sum mod 64 per channel). The decoder samples the centre pixel of each block. The layout is the same on all clients; fields are laid out by the record version, never by client.
+7. **Encoding.** A row of N square blocks, each `block_px` (default 4 px at UI scale 1) wide, anchored `TOPLEFT` of `UIParent` at a fixed pixel offset, in strata `TOOLTIP`, and scaled so one UI unit is one screen pixel (`SetScale((768 / screenHeight) / UIParent:GetEffectiveScale())`, screen height from the `gxResolution` CVar). Each block carries three 6-bit sextets in R, G, B, painted as `round(s × 255 / 63)` and decoded by rounding back; levels are ~4 apart, so decoding is exact up to ±1 per channel and the checksum catches larger errors. Blocks 0–1 are magic colours; the last block is a checksum (sum mod 64 per channel). The decoder samples the centre pixel of each block. The exact layout is in `addon/README.md`. The layout is the same on all clients; fields are laid out by the record version, never by client.
 
-8. **Decoder locates the strip once and then trusts the position.** At start-up and after a checksum failure the decoder searches the top-left 200×50 px for the magic block, then reads fixed offsets. A checksum failure on N consecutive frames marks the bridge offline (`player = None`) and the HUD shows `BRIDGE OFFLINE`.
+8. **Decoder locates the strip once and then trusts the position.** At start-up and after a checksum failure the decoder searches the top-left `bridge.search` area (default 400×120 px) for the magic blocks, estimates the block pitch from their widths and refines it until the checksum passes, then reads fixed offsets. A checksum failure on N consecutive frames marks the bridge offline (`player = None`) and the HUD shows `BRIDGE OFFLINE`.
 
-9. **Values are normalised in Lua.** Health/power become 0–100, cooldowns become remaining tenths of a second capped at 6553.5 s (16 bits), position becomes `GetPlayerMapPosition` × 65535 (16 bits each) together with the zone key. Converting to yards is the navigation change's job, using a zone scale it measures itself.
+9. **Values are normalised in Lua.** Health/power become 0–100, cooldowns become remaining tenths of a second (18 bits, up to ~7 h), position becomes `GetPlayerMapPosition` × 262143 (18 bits each) together with the zone key. Converting to yards is the navigation change's job, using a zone scale it measures itself.
 
-10. **Frame counter detects freezes.** A 16-bit counter increments on every update. If it stops changing while capture keeps producing new frames, the game UI is frozen or hidden, and the state is treated as stale.
+10. **Frame counter detects freezes.** An 18-bit counter increments on every update. If it stops changing while capture keeps producing new frames, the game UI is frozen or hidden, and the state is treated as stale.
 
 11. **Client mismatch check in the bot.** `wow.client` in config states which client the operator is running. If the decoded `client` differs, the bot logs an error and treats the bridge as offline, so it never applies one client's zone keys to another.
 
@@ -63,7 +63,7 @@ The bot captures the screen with mss (later bettercam). Nameplate CV stays the w
 - [Lua 5.0 code accidentally uses 5.1 syntax] → the core lint test, plus loading the core under both a Lua 5.0 and a 5.1 interpreter in tests when available.
 - [Older clients on private servers with modified UI or other addons covering the corner] → magic block missing, so the bridge goes offline and the bot pauses (safe direction).
 - [UI hidden with Alt+Z or a full-screen frame covering the strip] → same as above.
-- [Gamma, colour filters, HDR] → 6-bit quantisation plus checksum; the operator is told to use default gamma. The install tool includes a self-test pattern mode.
+- [Gamma, colour filters, HDR] → 6-bit quantisation (exact to ±1 per channel) plus checksum; the operator is told to use default gamma. The install tool includes a self-test pattern mode.
 - [Addon errors] → the addon wraps its update in `pcall` and paints a distinct error magic, which the HUD reports.
 - [Three clients triple the live testing] → synthetic-strip tests cover the decoder for every client id; live checks run once per client.
 
