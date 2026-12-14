@@ -110,8 +110,9 @@ cooldowns, range, map position, zone, facing, last UI error) into a 104 px
 strip at the top-left of the screen; the bot decodes it every frame. It
 supports the 1.12.1, 2.4.3 and 3.3.5a clients. Install it per client with
 `tools/install_addon.py`, set `wow.client` and `bridge.enabled: true`, and
-check `/qcb selftest` in game: the HUD shows `SELFTEST OK`. Format and Lua
-rules: `addon/README.md`.
+check `/qcb selftest` in game: the HUD shows `SELFTEST OK`. Full setup,
+in-game check, API and troubleshooting: `docs/bridge.md`. Strip format:
+`addon/README.md`.
 
 ## Spec-driven workflow
 

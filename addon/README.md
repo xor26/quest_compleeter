@@ -12,6 +12,7 @@ python tools/install_addon.py --client wotlk --addons-dir "C:\WoW335\Interface\A
 ```
 
 In game: `/qcb` shows status, `/qcb selftest` toggles the test pattern.
+Setup, configuration and troubleshooting: `docs/bridge.md`.
 
 ## Source layout
 
