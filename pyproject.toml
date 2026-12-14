@@ -21,8 +21,13 @@ dependencies = [
 [project.optional-dependencies]
 # Faster DXGI desktop-duplication capture (maintained fork of dxcam).
 capture-dx = ["bettercam>=1.0"]
-# Neural detector, swapped in for the classical nameplate detector later.
-yolo = ["ultralytics>=8.2"]
+# Neural detector: ultralytics runs best.pt; onnxruntime runs exported .onnx
+# models without torch (tools/export_model.py).
+yolo = ["ultralytics>=8.2", "onnxruntime>=1.17"]
+# OpenVINO runtime for *_openvino_model exports (usually fastest on Intel CPUs).
+openvino = ["openvino>=2024.0"]
+# Exporting from best.pt (tools/export_model.py).
+export = ["ultralytics>=8.2", "onnx>=1.15", "onnxslim>=0.1", "openvino>=2024.0"]
 # Name/level OCR for classified nameplates (reaction hue needs no extra).
 # rapidocr-onnxruntime, not the umbrella rapidocr: the latter depends on
 # opencv-python-headless, which would clobber the GUI build the preview needs.

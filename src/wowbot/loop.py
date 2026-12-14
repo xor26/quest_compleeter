@@ -32,9 +32,13 @@ _DRY_COLOR = (0, 200, 0)  # BGR green
 
 def run(cfg: Settings, *, preview: bool = True) -> int:
     safety = Safety(cfg.safety)
-    grabber = make_grabber(cfg.capture)
+    grabber = make_grabber(cfg.capture, window_title=cfg.window.title)
     detector = make_detector(cfg.perception)
-    classifier = Classifier(ocr_enabled=cfg.perception.ocr)
+    classifier = Classifier(
+        ocr_enabled=cfg.perception.ocr,
+        ocr_threads=cfg.perception.ocr_threads,
+        ocr_mode=cfg.perception.ocr_mode,
+    )
     if cfg.perception.ocr:
         # Pay the one-time model-load cost before capture starts, not on the
         # first frames where it would stall the loop for ~1.7 s.
@@ -48,7 +52,9 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
         require_foreground=cfg.window.require_foreground,
     )
     metrics = LatencyTracker()
-    window = PreviewWindow() if preview else None
+    window = (
+        PreviewWindow(max_width=cfg.preview.max_width, fps=cfg.preview.fps) if preview else None
+    )
 
     grabber.start()
     log.info(
@@ -82,29 +88,33 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                 continue
             last_ts = ts
             t0 = time.perf_counter()
+            stages: dict[str, float] = {"capture_age": (t0 - ts) * 1000.0}
             targets = list(detector.detect(image, ts))
-            classifier.classify(image, targets)  # reaction/name/level enrichment
             t1 = time.perf_counter()
+            # Detectors that report their own split (YOLO) replace the lump sum.
+            split = getattr(detector, "last_timings", None)
+            stages.update(split if split else {"infer": (t1 - t0) * 1000.0})
+            classifier.classify(image, targets)  # reaction/name/level enrichment
+            t2 = time.perf_counter()
+            stages["classify"] = (t2 - t1) * 1000.0
 
             state = GameState(timestamp=ts, targets=list(targets))
             action = brain.tick(state)
             if action is not None:
                 controller.perform(action)
-            t2 = time.perf_counter()
-
-            detect_ms = (t1 - t0) * 1000.0
-            metrics.record(detect_ms=detect_ms, decide_ms=(t2 - t1) * 1000.0)
+            t3 = time.perf_counter()
+            stages["decide"] = (t3 - t2) * 1000.0
 
             if window is not None:
                 hud = [
                     (
                         (
-                            f"fps={metrics.fps:4.1f}  detect={detect_ms:5.1f}ms  "
-                            f"targets={len(targets)}  state={brain.state.value}  "
-                            f"key={action.key if action else '-'}"
+                            f"fps={metrics.fps:4.1f}  targets={len(targets)}  "
+                            f"state={brain.state.value}  key={action.key if action else '-'}"
                         ),
                         (255, 255, 255),
                     ),
+                    (metrics.hud_line(), (200, 200, 200)),
                     (
                         "DRY-RUN: input suppressed"
                         if cfg.safety.dry_run
@@ -114,6 +124,8 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                 ]
                 if not window.show(image, targets, hud):
                     safety.request_stop()
+                stages["preview"] = (time.perf_counter() - t3) * 1000.0
+            metrics.record(stages)
     except KeyboardInterrupt:
         log.info("interrupted")
     finally:

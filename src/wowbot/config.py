@@ -11,14 +11,18 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class CaptureConfig(BaseModel):
     backend: Literal["mss", "bettercam"] = "mss"
     monitor: int = 1
-    region: tuple[int, int, int, int] | None = None
-    target_fps: int = 60
+    # [left, top, width, height] in screen px, "window" = the client area of
+    # ``window.title`` (resolved at start and re-checked), or null = whole monitor.
+    region: tuple[int, int, int, int] | Literal["window"] | None = None
+    # Capture runs on its own thread; anything far above the loop rate is
+    # wasted BitBlt work (a 3440x1440 grab is ~20 MB), so pace it to demand.
+    target_fps: int = Field(default=20, gt=0)
     downscale: float = 1.0
 
 
@@ -45,7 +49,22 @@ class YoloConfig(BaseModel):
     device: str = "cpu"
     # Explicit inference size: leaving this to ultralytics uses the model's
     # native 1280, which is ~10x slower when the game occupies the GPU.
-    imgsz: int = Field(default=960, gt=0)
+    # An int is the input *width*: the height follows the frame's aspect,
+    # rounded up to the model stride (3440x1440 @ 960 -> 960x416). [h, w]
+    # pins both, which a fixed-shape exported model requires.
+    imgsz: int | tuple[int, int] = 960
+    # Intra-op compute threads for inference. The game, the detector and OCR
+    # share the CPU; letting each runtime spawn one thread per core
+    # oversubscribes it. null = the runtime's own default (all cores).
+    threads: int | None = Field(default=4, gt=0)
+
+    @field_validator("imgsz")
+    @classmethod
+    def _positive_imgsz(cls, value: int | tuple[int, int]) -> int | tuple[int, int]:
+        sizes = (value,) if isinstance(value, int) else value
+        if any(v <= 0 for v in sizes):
+            raise ValueError("imgsz must be positive")
+        return value
 
 
 class PerceptionConfig(BaseModel):
@@ -55,6 +74,17 @@ class PerceptionConfig(BaseModel):
     # Name/level OCR is enabled; the loop preloads the engine before capture so
     # its one-time cost cannot stall the first frames. Set false to skip OCR.
     ocr: bool = True
+    # onnxruntime threads for the OCR engine. Reads are paced seconds apart,
+    # so one thread is plenty and leaves the cores to the game and the detector.
+    ocr_threads: int = Field(default=1, gt=0)
+    # full = stock RapidOCR det+cls+rec over the plate region (the detector
+    #        enlarges the crop to >= 736 px short side: ~0.6 s per read);
+    # fast = same pipeline, detector capped by the long side and no angle
+    #        classifier (~4x cheaper, same text on synthetic plates);
+    # rec  = recognition only on fixed name/badge strips (cheapest, geometry
+    #        still experimental). Switch only after tools/review_classification.py
+    #        shows names/levels read at least as well as `full`.
+    ocr_mode: Literal["full", "fast", "rec"] = "full"
 
 
 class Keybinds(BaseModel):
@@ -76,6 +106,13 @@ class SafetyConfig(BaseModel):
     max_runtime_min: int = 30
 
 
+class PreviewConfig(BaseModel):
+    # The preview never needs to refresh faster than this; the loop skips
+    # repaints in between (window events are still polled every iteration).
+    fps: float = Field(default=15.0, gt=0)
+    max_width: int = Field(default=1600, gt=0)
+
+
 class TelemetryConfig(BaseModel):
     enabled: bool = True
     dir: str = "data/telemetry"
@@ -87,6 +124,7 @@ class Settings(BaseModel):
     perception: PerceptionConfig = Field(default_factory=PerceptionConfig)
     control: ControlConfig = Field(default_factory=ControlConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
+    preview: PreviewConfig = Field(default_factory=PreviewConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
 
 

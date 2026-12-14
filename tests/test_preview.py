@@ -85,3 +85,15 @@ def test_label_reaction_always_present() -> None:
     # An unrecognized reaction string still degrades to `unknown`, not a crash.
     target = Target(bbox=(0, 0, 10, 10), reaction="???")
     assert label_for(target) == "unknown"
+
+
+def test_draw_overlay_scales_before_drawing() -> None:
+    frame = np.full((1440, 3440, 4), 40, dtype=np.uint8)  # BGRA live capture
+    target = Target(bbox=(1000, 500, 200, 40), confidence=0.9, reaction="hostile")
+    scale = 1600 / 3440
+    out = draw_overlay(frame, [target], ["hud"], scale=scale)
+    assert out.shape == (round(1440 * scale), 1600, 3)
+    # Box drawn at scaled coordinates: top edge at y=round(500*scale).
+    x0, y0 = round(1000 * scale), round(500 * scale)
+    assert out[y0, x0 + 20].tolist() == [0, 0, 255]
+    np.testing.assert_array_equal(frame, np.full_like(frame, 40))  # input untouched

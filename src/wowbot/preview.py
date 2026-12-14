@@ -66,15 +66,24 @@ def draw_overlay(
     frame: np.ndarray,
     targets: Sequence[Target],
     hud: Sequence[HudLine] = (),
+    scale: float = 1.0,
 ) -> np.ndarray:
     """Return a BGR copy of ``frame`` with boxes, labels, and HUD strip drawn.
 
     Accepts the BGRA frames the grabber yields. Never mutates the input.
+    With ``scale`` < 1 the frame is shrunk *first* and boxes are drawn at
+    scaled coordinates, so the cost follows the display size, not the capture
+    resolution (a 3440x1440 frame is never colour-converted or drawn on).
     """
     import cv2  # lazy: keep the module importable without the GUI stack
 
+    if scale != 1.0:
+        size = (max(1, round(frame.shape[1] * scale)), max(1, round(frame.shape[0] * scale)))
+        frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
     if frame.ndim == 3 and frame.shape[2] == 4:
         image = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    elif scale != 1.0:
+        image = frame  # already a fresh array from resize
     else:
         image = frame.copy()
 
@@ -84,7 +93,7 @@ def draw_overlay(
     text_thickness = max(1, thickness // 2)
 
     for target in targets:
-        x, y, w, h = target.bbox
+        x, y, w, h = (round(v * scale) for v in target.bbox)
         color = _REACTION_COLORS.get(target.reaction, _REACTION_COLORS["unknown"])
         cv2.rectangle(image, (x, y), (x + w, y + h), color, thickness)
         label = label_for(target)
@@ -142,12 +151,19 @@ def render_placeholder(lines: Sequence[str], size: tuple[int, int] = (960, 540))
 
 
 class PreviewWindow:
-    """cv2 window wrapper. All methods are safe to call: failures disable it."""
+    """cv2 window wrapper. All methods are safe to call: failures disable it.
 
-    def __init__(self) -> None:
+    Repaints are capped at ``fps``; between repaints ``show`` only polls window
+    events, so quit keys stay responsive at any loop rate.
+    """
+
+    def __init__(self, max_width: int = MAX_DISPLAY_WIDTH, fps: float = 15.0) -> None:
         self._enabled = True
         self._opened = False
         self._last_placeholder = 0.0
+        self._last_paint = 0.0
+        self.max_width = max_width
+        self.min_interval = 1.0 / fps if fps > 0 else 0.0
 
     @property
     def enabled(self) -> bool:
@@ -170,11 +186,13 @@ class PreviewWindow:
         try:
             import cv2  # lazy
 
-            image = draw_overlay(frame, targets, hud)
-            if image.shape[1] > MAX_DISPLAY_WIDTH:
-                scale = MAX_DISPLAY_WIDTH / image.shape[1]
-                image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-            cv2.imshow(WINDOW_TITLE, image)
+            now = time.perf_counter()
+            if self._opened and now - self._last_paint < self.min_interval:
+                return self._poll(cv2)
+            self._last_paint = now
+            width = frame.shape[1]
+            scale = self.max_width / width if width > self.max_width else 1.0
+            cv2.imshow(WINDOW_TITLE, draw_overlay(frame, targets, hud, scale=scale))
             self._opened = True
             return self._poll(cv2)
         except Exception as exc:  # noqa: BLE001 - headless build, missing DLL, ...

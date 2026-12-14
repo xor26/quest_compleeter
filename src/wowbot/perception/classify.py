@@ -29,6 +29,17 @@ fill. The reaction is the *dominant* band by colored-pixel count (spec:
 olive band with a plain circular mean, but its red pixels are the plurality.
 A circular mean over the sampled hues breaks exact ties.
 
+OCR cost (``ocr_mode``): ``full`` runs RapidOCR's stock det+cls+rec. Its text
+detector resizes every input so the *short* side is >= 736 px, i.e. the 2x
+upscaled plate crop is enlarged again ~2.3x before detection - most of a read's
+~0.6-0.8 s. ``fast`` caps the detector by the *long* side instead (no extra
+enlargement) and skips the 180-degree angle classifier (plate text is never
+upside down): same text, ~4x cheaper on a synthetic live-scale plate. ``rec``
+skips detection entirely and recognizes two fixed strips (name line above the
+bar, level badge at its right end) - cheapest, but only as good as the strip
+geometry below, which must be tuned against real frames. Engines run with
+``ocr_threads`` onnxruntime threads so OCR leaves the cores to the game and YOLO.
+
 OCR is optional (``pip install "wowbot[ocr]"``): without the extra the
 classifier still assigns reactions and degrades name/level to ``None``.
 """
@@ -79,6 +90,14 @@ _CROP_Y0, _CROP_Y1 = -2.5, 1.5  # multiples of bbox height
 # the game running, so reads are paced far apart (see _DEFAULT_READ_GAP) - name
 # text is static per mob, so one slow read every few seconds is fine.
 _UPSCALE = 2
+# ocr_mode="fast": detector limit by the long side, large enough to never
+# shrink an upscaled plate crop (so text keeps its 2x size).
+_FAST_DET_LIMIT = 2000
+# ocr_mode="rec": strips relative to the bar box (x, y, w, h), in multiples of
+# w / h. EXPERIMENTAL - tune with tools/review_classification.py on real frames.
+_NAME_STRIP = (-0.5, 1.5, -1.6, 0.2)  # x0, x1, y0, y1
+_BADGE_STRIP = (0.9, 1.6, -0.6, 1.4)
+OCR_MODES = ("full", "fast", "rec")
 _OCR_ATTEMPTS = 3  # per position - names are stable, a few reads are enough
 _LEVEL_RE = re.compile(r"^\d{1,2}$")  # spec: a standalone 1-2 digit token
 _NAME_RE = re.compile(r"[A-Za-z']{2,}")  # at least a readable word fragment
@@ -149,7 +168,7 @@ def reaction_from_bbox(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> st
 class _CacheEntry:
     """OCR state for one quantized plate position."""
 
-    crop: np.ndarray | None  # plate region captured on first sight
+    crop: object  # plate crop (or [name, badge] strips in rec mode), taken on first sight
     last_seen: int  # frame counter, for age-based pruning
     name: str | None = None
     level: int | None = None
@@ -164,6 +183,12 @@ class Classifier:
 
     ocr_enabled: bool = True
     read_gap: float = _DEFAULT_READ_GAP  # seconds between background reads
+    ocr_threads: int | None = 1  # onnxruntime intra-op threads; None = all cores
+    ocr_mode: str = "full"  # full | fast | rec (see module docstring)
+
+    def __post_init__(self) -> None:
+        if self.ocr_mode not in OCR_MODES:
+            raise ValueError(f"ocr_mode must be one of {OCR_MODES}, got {self.ocr_mode!r}")
 
     _frame: int = field(default=0, repr=False)
     _cache: dict[tuple[int, int], _CacheEntry] = field(default_factory=dict, repr=False)
@@ -275,7 +300,7 @@ class Classifier:
         with self._lock:
             entry = self._cache.get(key)
             if entry is None:
-                entry = _CacheEntry(crop=self._crop(frame, bbox), last_seen=self._frame)
+                entry = _CacheEntry(crop=self._ocr_input(frame, bbox), last_seen=self._frame)
                 self._cache[key] = entry
             else:
                 entry.last_seen = self._frame
@@ -379,16 +404,45 @@ class Classifier:
                     entry.level,
                 )
 
+    def _new_engine(self):
+        from rapidocr_onnxruntime import RapidOCR
+
+        kwargs: dict[str, object] = {}
+        if self.ocr_threads:
+            kwargs.update(intra_op_num_threads=self.ocr_threads, inter_op_num_threads=1)
+        if self.ocr_mode == "fast":
+            kwargs.update(det_limit_type="max", det_limit_side_len=_FAST_DET_LIMIT)
+        return RapidOCR(**kwargs)
+
+    def _recognize(self, engine, crop) -> object:
+        """Run the configured OCR mode; returns RapidOCR-style [box, text, score] rows."""
+        import cv2  # lazy
+
+        if self.ocr_mode == "rec":
+            strips = [
+                cv2.resize(s, None, fx=_UPSCALE, fy=_UPSCALE, interpolation=cv2.INTER_CUBIC)
+                for s in crop
+                if s.size
+            ]
+            if not strips:
+                return []
+            rows, _ = engine.text_rec(strips)
+            return [[None, text, score] for text, score in rows]
+        up = cv2.resize(crop, None, fx=_UPSCALE, fy=_UPSCALE, interpolation=cv2.INTER_CUBIC)
+        if self.ocr_mode == "fast":
+            result, _ = engine(up, use_cls=False)
+        else:
+            result, _ = engine(up)
+        return result
+
     def _run_read(
-        self, crop: np.ndarray
+        self, crop: object
     ) -> tuple[str | None, int | None, bool]:
         """One OCR read; returns (name, level, fatal). Worker thread only."""
         engine = self._engine
         if engine is None:
             try:
-                from rapidocr_onnxruntime import RapidOCR
-
-                engine = RapidOCR()
+                engine = self._new_engine()
             except ImportError:
                 log.warning(
                     "OCR extra not installed (pip install 'wowbot[ocr]') - "
@@ -403,25 +457,39 @@ class Classifier:
                 return None, None, True
             self._engine = engine
         try:
-            import cv2  # lazy
-
-            up = cv2.resize(crop, None, fx=_UPSCALE, fy=_UPSCALE,
-                            interpolation=cv2.INTER_CUBIC)
-            result, _ = engine(up)
+            result = self._recognize(engine, crop)
             name, level = _parse(result)
             return name, level, False
         except Exception:  # a failed read costs an attempt, never the loop
             log.debug("OCR failed", exc_info=True)
             return None, None, False
 
+    def _ocr_input(self, frame: np.ndarray, bbox: tuple[int, int, int, int]) -> object:
+        """What the worker reads: one plate crop, or [name, badge] strips (rec)."""
+        if self.ocr_mode == "rec":
+            return [_region(frame, bbox, *_NAME_STRIP), _region(frame, bbox, *_BADGE_STRIP)]
+        return self._crop(frame, bbox)
+
     @staticmethod
     def _crop(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> np.ndarray:
-        x, y, w, h = bbox
-        x0 = max(0, round(x + _CROP_X0 * w))
-        y0 = max(0, round(y + _CROP_Y0 * h))
-        x1 = min(frame.shape[1], round(x + _CROP_X1 * w))
-        y1 = min(frame.shape[0], round(y + _CROP_Y1 * h))
-        return frame[y0:y1, x0:x1].copy()
+        return _region(frame, bbox, _CROP_X0, _CROP_X1, _CROP_Y0, _CROP_Y1)
+
+
+def _region(
+    frame: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    fx0: float,
+    fx1: float,
+    fy0: float,
+    fy1: float,
+) -> np.ndarray:
+    """Copy of the frame region at bbox-relative offsets (multiples of w / h)."""
+    x, y, w, h = bbox
+    x0 = max(0, round(x + fx0 * w))
+    y0 = max(0, round(y + fy0 * h))
+    x1 = min(frame.shape[1], round(x + fx1 * w))
+    y1 = min(frame.shape[0], round(y + fy1 * h))
+    return frame[y0:y1, x0:x1].copy()
 
 
 def _parse(result: object) -> tuple[str | None, int | None]:

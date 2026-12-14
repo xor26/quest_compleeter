@@ -300,3 +300,66 @@ def test_ocr_cache_prunes_stale_positions() -> None:
     for _ in range(31):  # longer than the grace period, plate never returns
         clf.classify(frame, [])
     assert clf._cache == {}
+
+
+# --- OCR cost knobs: threads and modes ------------------------------------
+
+
+def _fake_engine(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    made: list[dict] = []
+
+    class FakeOCR:
+        def __init__(self, **kwargs):
+            made.append(kwargs)
+            self.calls: list[dict] = []
+
+        def __call__(self, image, **kwargs):
+            self.calls.append(kwargs)
+            return [[None, "Stormscale", 0.9], [None, "18", 0.9]], None
+
+        def text_rec(self, images):
+            return [("Stormscale", 0.9), ("18", 0.9)], 0.0
+
+    monkeypatch.setitem(
+        sys.modules, "rapidocr_onnxruntime", SimpleNamespace(RapidOCR=FakeOCR)
+    )
+    return made
+
+
+def test_ocr_engine_gets_thread_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    made = _fake_engine(monkeypatch)
+    Classifier(ocr_threads=2)._new_engine()
+    assert made[-1] == {"intra_op_num_threads": 2, "inter_op_num_threads": 1}
+
+
+def test_fast_mode_caps_detector_by_long_side(monkeypatch: pytest.MonkeyPatch) -> None:
+    made = _fake_engine(monkeypatch)
+    clf = Classifier(ocr_mode="fast")
+    engine = clf._new_engine()
+    assert made[-1]["det_limit_type"] == "max"
+    frame, bbox = _text_frame()
+    assert _parse(clf._recognize(engine, clf._ocr_input(frame, bbox))) == ("Stormscale", 18)
+    assert engine.calls[-1] == {"use_cls": False}
+
+
+def test_rec_mode_reads_name_and_badge_strips(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_engine(monkeypatch)
+    clf = Classifier(ocr_mode="rec")
+    frame, bbox = _text_frame()
+    strips = clf._ocr_input(frame, bbox)
+    assert isinstance(strips, list) and len(strips) == 2
+    assert all(s.size for s in strips)
+    assert _parse(clf._recognize(clf._new_engine(), strips)) == ("Stormscale", 18)
+
+
+def test_unknown_ocr_mode_rejected() -> None:
+    with pytest.raises(ValueError):
+        Classifier(ocr_mode="turbo")
+
+
+def test_fast_mode_reads_rendered_text() -> None:
+    pytest.importorskip("rapidocr_onnxruntime")
+    frame, bbox = _text_frame()
+    target = _settle(Classifier(read_gap=0.0, ocr_mode="fast"), frame, Target(bbox=bbox))
+    assert target.name == "Stormscale"
+    assert target.level == 18
