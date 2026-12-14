@@ -31,8 +31,30 @@ The input controller SHALL release every key it pressed and has not yet released
 - **THEN** that key is released before the process exits
 
 ### Requirement: Anomaly stops
-The loop SHALL stop when more than `safety.max_actions_per_min` actions are emitted within a minute, or when capture produces no new frame for `safety.stale_capture_s` seconds.
+In live mode, the loop SHALL stop when more than `safety.max_actions_per_min` keypresses are sent within any 60-second window, or when capture produces no new frame for `safety.stale_capture_s` seconds. In dry-run no input is sent, so a stale capture only keeps the preview waiting.
 
 #### Scenario: Runaway actions
 - **WHEN** the brain emits actions faster than the configured limit
 - **THEN** input stops and the loop exits with a log line naming the limit
+
+#### Scenario: Frozen capture
+- **WHEN** no new frame arrives for `safety.stale_capture_s` seconds in live mode
+- **THEN** all held keys are released and the loop exits with a log line naming the limit
+
+### Requirement: Non-blocking key holds
+The input controller SHALL press a key and schedule its release without blocking the loop thread, SHALL track every key it holds, and SHALL release all held keys as soon as input is paused or stopped, from whichever thread caused it.
+
+#### Scenario: Long hold
+- **WHEN** the brain asks for a 500 ms key hold
+- **THEN** the loop continues processing frames during the hold and the key is released after 500 ms
+
+### Requirement: Live arming
+With `--live`, input SHALL start paused, the loop SHALL log the active safety limits, and input SHALL be armed only by pressing the pause hotkey. If the global hotkey listener cannot start, or the game process runs elevated while the bot does not, live input SHALL be refused for the session and the bot SHALL run as dry-run.
+
+#### Scenario: Live start
+- **WHEN** the bot starts with `--live`
+- **THEN** the HUD shows `PAUSED` and no key is sent until the operator presses the pause hotkey
+
+#### Scenario: Hotkeys unavailable
+- **WHEN** the global hotkey listener fails to start in live mode
+- **THEN** an error is logged and the session runs as dry-run

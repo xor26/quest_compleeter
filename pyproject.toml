@@ -16,6 +16,8 @@ dependencies = [
     "pydantic>=2.6",
     "PyYAML>=6.0",
     "pydirectinput>=1.0.4; sys_platform == 'win32'",
+    # Global kill/pause hotkeys (low-level keyboard hook).
+    "pynput>=1.7; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

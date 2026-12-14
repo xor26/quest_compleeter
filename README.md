@@ -38,7 +38,7 @@ neural detector.
 ```powershell
 python main.py            # dry-run + live preview window: frames with detections drawn on top
 python main.py --no-preview  # same, but headless (no window)
-python main.py --live     # opts out of dry-run (input execution is out of scope for v0)
+python main.py --live     # sends input once armed: starts PAUSED, press F11 to arm, F12 to kill
 python tools/smoke_yolo.py  # verify YOLO toolchain (needs pip install -e ".[yolo]")
 ```
 
@@ -111,9 +111,13 @@ python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency un
 ## Safety / scope
 
 - Target game: **World of Warcraft: Forever** (official Blizzard release, level 60).
-- `safety.dry_run` defaults to **true**; live input must be opted into explicitly.
-- v0 is **perception-only**: read-only observation of the game window. No input,
-  no process-memory reads, no network interception.
-- Sending input to an official server is a separate, explicitly opt-in decision
-  and is not part of v0.
-- `safety.kill_hotkey` is reserved for a global panic stop (not yet wired).
+- `safety.dry_run` defaults to **true**. `--live` sends real keypresses (SendInput),
+  so only use it where automation is allowed.
+- Live input starts **paused**; the operator arms it with `safety.pause_hotkey` (F11)
+  and the same key pauses it again. `safety.kill_hotkey` (F12) releases every
+  held key and exits. Both are global (pynput hook) and work while the game has focus.
+- Live is refused (the session runs as dry-run) if the hotkey hook cannot start,
+  or if the game runs as administrator and the bot does not.
+- Limits: `safety.max_runtime_min` (always), `safety.max_actions_per_min` and
+  `safety.stale_capture_s` (live). Keys are released on every exit path.
+- No process-memory reads, no network interception.

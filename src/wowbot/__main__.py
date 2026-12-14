@@ -14,7 +14,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Disable dry-run and actually send input (throwaway account only!)",
+        help=(
+            "Disable dry-run: input is sent once armed with the pause hotkey "
+            "(starts paused; kill hotkey and limits in safety.*)"
+        ),
     )
     parser.add_argument("--log-level", default="INFO")
     parser.add_argument(
