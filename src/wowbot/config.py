@@ -102,8 +102,25 @@ class ControlConfig(BaseModel):
 
 class SafetyConfig(BaseModel):
     dry_run: bool = True
+    # Global hotkeys, heard even while the game has focus. Names are pynput
+    # key names ("f12", "pause", "scroll_lock") or a single character.
     kill_hotkey: str = "f12"
-    max_runtime_min: int = 30
+    pause_hotkey: str = "f11"
+    # The loop stops after this many minutes, live or not.
+    max_runtime_min: float = Field(default=30, gt=0)
+    # Live-mode anomaly stops: more keypresses than this in any 60 s window
+    # (rotation alone is ~40/min at a 1.5 s GCD), or no new captured frame for
+    # this many seconds (the bot would otherwise act on a frozen picture).
+    max_actions_per_min: int = Field(default=120, gt=0)
+    stale_capture_s: float = Field(default=5.0, gt=0)
+
+    @field_validator("kill_hotkey", "pause_hotkey")
+    @classmethod
+    def _hotkey_name(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not value:
+            raise ValueError("hotkey must not be empty")
+        return value
 
 
 class PreviewConfig(BaseModel):

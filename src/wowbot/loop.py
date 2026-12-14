@@ -15,8 +15,10 @@ import time
 
 from .brain.fsm import Brain
 from .brain.state import GameState
+from .capture.calibration import find_window
 from .capture.grabber import make_grabber
 from .config import Settings
+from .control.hotkeys import HotkeyListener, game_is_elevated_over_us
 from .control.input import InputController
 from .control.safety import Safety
 from .perception.classify import Classifier
@@ -26,8 +28,42 @@ from .telemetry.metrics import LatencyTracker
 
 log = logging.getLogger(__name__)
 
-_LIVE_COLOR = (0, 0, 255)  # BGR red
-_DRY_COLOR = (0, 200, 0)  # BGR green
+_MODE_COLORS = {  # BGR
+    "LIVE": (0, 0, 255),
+    "PAUSED": (0, 200, 255),
+    "DRY-RUN": (0, 200, 0),
+    "STOPPED": (200, 200, 200),
+}
+
+
+def _mode_line(safety: Safety) -> tuple[str, tuple[int, int, int]]:
+    mode = safety.mode()
+    c = safety.cfg
+    text = {
+        "LIVE": "LIVE: input is being sent",
+        "PAUSED": f"PAUSED: input suppressed - {c.pause_hotkey} to arm",
+        "DRY-RUN": "DRY-RUN: input suppressed",
+        "STOPPED": f"STOPPED: {safety.stop_reason}",
+    }[mode]
+    minutes = safety.remaining_s() / 60.0
+    return f"{text}  |  {c.kill_hotkey} kill  {minutes:.0f} min left", _MODE_COLORS[mode]
+
+
+def _arm_check(safety: Safety, hotkeys: HotkeyListener, window_title: str) -> None:
+    """Keep live input paused (unarmable) when the operator could not stop it."""
+    if not safety.live:
+        return
+    log.warning("LIVE mode, input starts PAUSED. Limits: %s", safety.describe_limits())
+    if not hotkeys.running:
+        safety.refuse_live("no global kill hotkey")
+        return
+    if game_is_elevated_over_us(find_window(window_title)):
+        safety.refuse_live(
+            "the game runs as administrator (or could not be inspected) and this "
+            "process does not, so hotkeys and input would not reach it"
+        )
+        return
+    log.warning("press %s to arm input", safety.cfg.pause_hotkey)
 
 
 def run(cfg: Settings, *, preview: bool = True) -> int:
@@ -51,12 +87,21 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
         window_title=cfg.window.title,
         require_foreground=cfg.window.require_foreground,
     )
+    hotkeys = HotkeyListener(
+        cfg.safety.kill_hotkey,
+        cfg.safety.pause_hotkey,
+        on_kill=lambda: safety.request_stop(f"kill hotkey ({cfg.safety.kill_hotkey})"),
+        on_pause=safety.toggle_pause,
+    )
+    hotkeys.start()
+    _arm_check(safety, hotkeys, cfg.window.title)
     metrics = LatencyTracker()
     window = (
         PreviewWindow(max_width=cfg.preview.max_width, fps=cfg.preview.fps) if preview else None
     )
 
     grabber.start()
+    safety.start()  # runtime and stale-capture clocks count from here
     log.info(
         "running: detector=%s dry_run=%s backend=%s preview=%s",
         cfg.perception.detector,
@@ -66,7 +111,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
     )
     last_ts: float | None = None
     try:
-        while not safety.stop_requested:
+        while safety.check():
             frame = grabber.latest()
             if frame is None:
                 if window is not None and not window.show_placeholder(
@@ -76,7 +121,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                         "and use windowed/borderless fullscreen.",
                     )
                 ):
-                    safety.request_stop()
+                    safety.request_stop("preview window closed")
                 time.sleep(0.001)
                 continue
 
@@ -87,6 +132,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                 time.sleep(0.001)
                 continue
             last_ts = ts
+            safety.note_frame()
             t0 = time.perf_counter()
             stages: dict[str, float] = {"capture_age": (t0 - ts) * 1000.0}
             targets = list(detector.detect(image, ts))
@@ -115,20 +161,20 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                         (255, 255, 255),
                     ),
                     (metrics.hud_line(), (200, 200, 200)),
-                    (
-                        "DRY-RUN: input suppressed"
-                        if cfg.safety.dry_run
-                        else "LIVE: input is being sent",
-                        _DRY_COLOR if cfg.safety.dry_run else _LIVE_COLOR,
-                    ),
+                    _mode_line(safety),
                 ]
                 if not window.show(image, targets, hud):
-                    safety.request_stop()
+                    safety.request_stop("preview window closed")
                 stages["preview"] = (time.perf_counter() - t3) * 1000.0
             metrics.record(stages)
     except KeyboardInterrupt:
-        log.info("interrupted")
+        safety.request_stop("interrupted (Ctrl+C)")
     finally:
+        # Keys first: nothing below may leave a key held down in the game.
+        controller.close()
+        hotkeys.stop()
+        if safety.stop_reason:
+            log.info("stopped: %s", safety.stop_reason)
         grabber.stop()
         classifier.close()
         if window is not None:

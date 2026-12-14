@@ -58,9 +58,12 @@ control:
   jitter_sigma: 0.25      # log-normal sigma for human-like timing
 
 safety:
-  dry_run: true           # NEVER flip to false on a retail account casually
-  kill_hotkey: f12
-  max_runtime_min: 30
+  dry_run: true           # --live flips this; live input starts PAUSED until pause_hotkey is pressed
+  kill_hotkey: f12        # global: release all keys, stop input, exit
+  pause_hotkey: f11       # global: toggle input on/off (capture + preview keep running)
+  max_runtime_min: 30     # the loop stops after this long, live or not
+  max_actions_per_min: 120  # live: stop if more keypresses than this in any 60 s
+  stale_capture_s: 5      # live: stop if no new frame arrives for this long
 
 telemetry:
   enabled: true
