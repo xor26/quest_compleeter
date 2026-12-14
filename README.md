@@ -44,11 +44,27 @@ python tools/smoke_yolo.py  # verify YOLO toolchain (needs pip install -e ".[yol
 
 The preview window shows what the model sees: the captured frame, detection
 boxes (red=hostile, yellow=neutral, green=friendly, gray=unknown) with
-confidence + track IDs, and a HUD line with fps / detect latency / FSM state /
-the key that would be pressed. `q`, `ESC`, or closing the window stops the bot;
-Ctrl+C in the terminal works too. If the window says "waiting for capture",
-the grabber isn't seeing the game (wrong `capture.monitor`, or exclusive
-fullscreen — use windowed/borderless).
+the label `Name Lv<level> foe|friend|neutral`, and a HUD line with fps / detect
+latency / FSM state / the key that would be pressed. `q`, `ESC`, or closing the
+window stops the bot; Ctrl+C in the terminal works too. If the window says
+"waiting for capture", the grabber isn't seeing the game (wrong
+`capture.monitor`, or exclusive fullscreen — use windowed/borderless).
+
+### Performance
+
+The game itself keeps the GPU busy, so GPU inference queues behind its frames
+(~480 ms/frame at `imgsz: 1280`, i.e. ~2 fps). The shipped defaults run YOLO on
+CPU at `imgsz: 960` (~100 ms/frame, ~10 fps, mAP50 0.98 vs 0.99 at 1280). Names
+and levels are **on**: the OCR engine is preloaded at startup (one-time ~1.7 s
+before capture), and each read is paced 3 s apart (a read costs ~0.8 s of CPU
+with the game running) so the loop stays at ~8 fps. Other knobs in
+`configs/settings.yaml`:
+
+- `perception.yolo.imgsz: 640` — ~40 ms/frame (~20 fps) but mAP50 drops to 0.91.
+- `perception.yolo.device: cuda, imgsz: 640` — ~12 ms/frame if the game is
+  GPU-idle or FPS-capped; otherwise highly variable.
+- `perception.ocr: false` — reaction-only targeting if you want the last bit
+  of frame rate (names/levels then stay unset).
 
 ## Tools
 

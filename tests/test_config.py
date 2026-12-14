@@ -5,6 +5,8 @@ def test_defaults_are_safe() -> None:
     settings = Settings()
     assert settings.safety.dry_run is True
     assert settings.perception.detector == "nameplates"
+    assert settings.perception.ocr is True
+    assert settings.perception.yolo.imgsz == 960
     assert len(settings.control.keybinds.rotation) == 3
 
 

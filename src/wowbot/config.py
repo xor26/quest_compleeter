@@ -43,12 +43,18 @@ class YoloConfig(BaseModel):
     model_path: str = "models/nameplate.pt"
     confidence: float = 0.4
     device: str = "cpu"
+    # Explicit inference size: leaving this to ultralytics uses the model's
+    # native 1280, which is ~10x slower when the game occupies the GPU.
+    imgsz: int = Field(default=960, gt=0)
 
 
 class PerceptionConfig(BaseModel):
     detector: Literal["nameplates", "yolo"] = "nameplates"
     nameplates: NameplateConfig = Field(default_factory=NameplateConfig)
     yolo: YoloConfig = Field(default_factory=YoloConfig)
+    # Name/level OCR is enabled; the loop preloads the engine before capture so
+    # its one-time cost cannot stall the first frames. Set false to skip OCR.
+    ocr: bool = True
 
 
 class Keybinds(BaseModel):

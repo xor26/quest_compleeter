@@ -1,10 +1,10 @@
-# Spec Delta
+# perception Specification
 
 ## Purpose
 
 Turn captured frames into structured target information — where the targets are (detection) and what they are (reaction, name, level) — for the brain and the preview.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Detector selection
 The perception layer SHALL select its detector from `perception.detector` in the configuration — the classical `nameplates` detector or the `yolo` neural detector — through one frame-in/targets-out interface, so everything downstream is detector-agnostic.
@@ -43,6 +43,10 @@ The classifier SHALL assign each target a reaction of `hostile`, `neutral`, `fri
 - **WHEN** too little colored fill is present to read a hue (for example an almost-empty bar)
 - **THEN** the reaction is `unknown` rather than a guess
 
+#### Scenario: Plate border and background
+- **WHEN** the detected box includes the plate's gold bar border, level badge, name line, or a colored background whose hues fall in other bands
+- **THEN** the reaction is still read from the bar fill alone (not from those surrounding pixels)
+
 ### Requirement: Name and level extraction
 The classifier SHALL read each target's name and level from the plate region — the name line directly above the bar and the level badge at the bar's right end — parsing a standalone 1–2 digit token as the level and the remaining words as the name; fields that cannot be read SHALL remain unset rather than guessed.
 
@@ -54,13 +58,28 @@ The classifier SHALL read each target's name and level from the plate region —
 - **WHEN** the OCR extra is not installed or the text cannot be parsed
 - **THEN** name and level stay unset while the reaction is still assigned from the bar color
 
-### Requirement: Bounded reads per track
-The classifier SHALL bound OCR to a small number of attempts per track identity, so an unreadable plate stops costing OCR while a plate under a new track identity is read again.
+#### Scenario: OCR disabled by configuration
+- **WHEN** `perception.ocr` is false
+- **THEN** no OCR worker is started, names and levels stay unset, and reactions are still assigned from the bar color every frame
+
+#### Scenario: OCR engine preloaded
+- **WHEN** OCR is enabled (the shipped default) and the loop starts
+- **THEN** the one-time engine load is paid before capture begins, so the first frames still assign reactions without a multi-second stall
+
+### Requirement: Non-blocking classification reads
+OCR SHALL run outside the loop's per-frame path: `classify()` returns after assigning reactions and copying any already-read names, with at most one OCR read in flight at a time.
+
+#### Scenario: Slow OCR
+- **WHEN** an OCR read is still running (or the engine is still loading) when the next frame arrives
+- **THEN** `classify()` returns without waiting for it, and that target's name stays unset until the read completes on a later pass
+
+### Requirement: Bounded reads per plate position
+The classifier SHALL bound OCR to a small number of attempts per plate position (the quantized center of the detected box), so an unreadable plate stops costing OCR while a plate at a position with no cached read is read again.
 
 #### Scenario: Persistently unreadable plate
-- **WHEN** parsing fails repeatedly for the same track id
-- **THEN** after the attempt budget no further OCR runs for that track
+- **WHEN** parsing fails repeatedly for the same plate position
+- **THEN** after the attempt budget no further OCR runs for that position
 
-#### Scenario: New identity
-- **WHEN** a plate appears under a new track id
+#### Scenario: New position
+- **WHEN** a plate appears at a position that has no cached read (a new plate, or one that moved far enough to leave its cache entry's grace period)
 - **THEN** OCR is attempted again for it

@@ -45,6 +45,7 @@ class YoloDetector:
             image,
             conf=self.cfg.confidence,
             device=self.cfg.device,
+            imgsz=self.cfg.imgsz,
             verbose=False,
         )
         targets: list[Target] = []

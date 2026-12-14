@@ -68,7 +68,12 @@ def review_frame(path: Path, detector, classifier, expected: str | None) -> str 
     image = cv2.imread(str(path))
     if image is None:
         return None
+    # Unrelated frames must not share cached reads; flush drains the OCR
+    # worker, and a final classify copies the results onto the targets.
+    classifier.reset()
     targets = list(detector.detect(image, 0.0))
+    classifier.classify(image, targets)
+    classifier.flush(timeout=30.0)
     classifier.classify(image, targets)
     annotated = draw_overlay(image, targets)
     b64 = to_jpeg_base64(annotated)

@@ -1,9 +1,18 @@
 """Per-target classification: reaction from bar hue, name/level from OCR.
 
-Runs after detection and tracking on every frame (enrichment, not detection):
+Runs after detection on every frame (enrichment, not detection):
 ``reaction`` is recomputed each frame from the bar's fill hue; ``name`` and
-``level`` are read once per track by OCR and then cached — names are stable, so
-re-reading them every frame would burn latency for nothing.
+``level`` are read by OCR and cached per plate *position* (quantized bbox
+center) - names are static per mob, so a plate pays OCR once instead of every
+frame. The cache remembers a position for up to ``_CACHE_MAX_AGE`` frames
+after it disappears, so a plate that jitters across a grid boundary does not
+force a fresh read.
+
+OCR runs on a single background worker thread: ``classify()`` never waits for
+it (at most one read in flight, paced by ``read_gap``), so neither a slow read
+nor the engine's one-time model load can stall the loop. Completed reads land
+on the targets from the next pass. ``flush()`` pumps reads to completion for
+offline tools and tests.
 
 Reaction bands (OpenCV hue is 0..179, measured on frames/reference/):
     hostile   [168, 180) U [0, 16)   red      (measured hue 4.9)
@@ -12,10 +21,13 @@ Reaction bands (OpenCV hue is 0..179, measured on frames/reference/):
                                   OR blue (measured 121.2-142.7)
     unknown   [160, 168)             inconclusive - never a guess
 
-The reaction is the *dominant* band by colored-pixel count (spec: "dominant
-hue"): a red bar with orange anti-aliased edges averages into the olive band
-with a plain circular mean, but its red pixels are the plurality. A circular
-mean over all colored hues breaks exact ties.
+A detector box covers the whole plate (name, bar, badge), and the bar has a
+gold border: only the bar interior (the lower-middle part of the box) is
+sampled, so the border, badge, name text, and background cannot outvote the
+fill. The reaction is the *dominant* band by colored-pixel count (spec:
+"dominant hue"): a red bar with orange anti-aliased edges averages into the
+olive band with a plain circular mean, but its red pixels are the plurality.
+A circular mean over the sampled hues breaks exact ties.
 
 OCR is optional (``pip install "wowbot[ocr]"``): without the extra the
 classifier still assigns reactions and degrades name/level to ``None``.
@@ -24,7 +36,10 @@ classifier still assigns reactions and degrades name/level to ``None``.
 from __future__ import annotations
 
 import logging
+import queue
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -44,21 +59,46 @@ _HUE_BANDS: tuple[tuple[int, int, str], ...] = (
 )
 _MIN_SAT = 60  # below this a pixel is grey (tapped bars, effects)
 _MIN_VAL = 50  # dark pixels are not bar fill
-_MIN_FILL = 0.10  # colored pixels / bbox area - below this: unknown
+_MIN_FILL = 0.10  # colored pixels / sampled area - below this: unknown
+
+# A detected box covers the *whole* plate: the name line above the bar, the bar
+# itself, and the level badge at its right end. The bar has a bright gold
+# border (hue ~30, i.e. the neutral band) and sits on arbitrary background.
+# Counting every colored pixel in the box lets that border, the badge, the name
+# text, or a colored background outvote the fill: a red bar can come out
+# "neutral" and a blue bar likewise (see frames/source/frame_000981.png and
+# frame_000545.png). Sample only the bar interior - the lower-middle part of
+# the box - where the reaction fill actually lives.
+_FILL_X0, _FILL_X1 = 0.10, 0.85  # fractions of box width (skip edges + badge)
+_FILL_Y0, _FILL_Y1 = 0.55, 0.85  # fractions of box height (skip name + border)
 
 # OCR crop around the bar: name sits above, level badge to the right.
 _CROP_X0, _CROP_X1 = -0.6, 1.6  # multiples of bbox width
 _CROP_Y0, _CROP_Y1 = -2.5, 1.5  # multiples of bbox height
-_UPSCALE = 2  # corpus plates are ~8px tall; live capture ~2.7x larger
-_OCR_ATTEMPTS = 3  # per track - names are stable, a few reads are enough
+# 2x upscale helps RapidOCR read the tiny name text. A read costs ~800 ms with
+# the game running, so reads are paced far apart (see _DEFAULT_READ_GAP) - name
+# text is static per mob, so one slow read every few seconds is fine.
+_UPSCALE = 2
+_OCR_ATTEMPTS = 3  # per position - names are stable, a few reads are enough
 _LEVEL_RE = re.compile(r"^\d{1,2}$")  # spec: a standalone 1-2 digit token
 _NAME_RE = re.compile(r"[A-Za-z']{2,}")  # at least a readable word fragment
+
+# Position cache (replaces per-track identity; no tracker in the loop).
+_GRID = 64  # px; quantized plate-center cache key
+_CACHE_MAX_AGE = 30  # frames a position may vanish before its entry drops
+_CACHE_MAX_ENTRIES = 64  # hard cap so the cache cannot grow unbounded
+# s between background reads: each read costs ~0.8 s of CPU with the game
+# running, so pacing at 3 s keeps OCR at ~25% of one core and the loop at ~8 fps.
+_DEFAULT_READ_GAP = 3.0
 
 
 def reaction_from_bbox(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> str:
     """Classify a nameplate's reaction from the bar-fill hue in ``bbox``.
 
-    Returns ``"unknown"`` when too little colored fill is present to decide.
+    Only the bar interior is sampled, not the whole plate box: the gold bar
+    border, level badge, name text, and background all carry saturated hues
+    that would otherwise distort the measurement. Returns ``"unknown"`` when
+    too little colored fill is present to decide.
     """
     import cv2  # lazy: keep this module importable without cv2
 
@@ -70,6 +110,13 @@ def reaction_from_bbox(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> st
     roi = frame[y0:y1, x0:x1]
     if roi.size == 0:
         return "unknown"
+
+    # Crop to the lower-middle part of the box: the fill, not the plate's
+    # border/name/badge. At least one row/column survives for tiny boxes.
+    rh, rw = roi.shape[:2]
+    xs0, xs1 = int(_FILL_X0 * rw), max(int(_FILL_X0 * rw) + 1, int(_FILL_X1 * rw))
+    ys0, ys1 = int(_FILL_Y0 * rh), max(int(_FILL_Y0 * rh) + 1, int(_FILL_Y1 * rh))
+    roi = roi[ys0:ys1, xs0:xs1]
 
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     hue, sat, val = hsv[..., 0].astype(np.int32), hsv[..., 1], hsv[..., 2]
@@ -99,116 +146,282 @@ def reaction_from_bbox(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> st
 
 
 @dataclass
-class _TrackOcr:
-    """OCR results cached for one track id."""
+class _CacheEntry:
+    """OCR state for one quantized plate position."""
 
+    crop: np.ndarray | None  # plate region captured on first sight
+    last_seen: int  # frame counter, for age-based pruning
     name: str | None = None
     level: int | None = None
     attempts: int = 0
+    in_flight: bool = False  # a worker read is running for this entry
     done: bool = False  # name found (or budget spent) - stop trying
 
 
 @dataclass
 class Classifier:
-    """Assigns ``reaction`` every frame and ``name``/``level`` once per track."""
+    """Assigns ``reaction`` every frame and ``name``/``level`` in the background."""
 
     ocr_enabled: bool = True
-    _engine: object | None = field(default=None, repr=False)
+    read_gap: float = _DEFAULT_READ_GAP  # seconds between background reads
+
+    _frame: int = field(default=0, repr=False)
+    _cache: dict[tuple[int, int], _CacheEntry] = field(default_factory=dict, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _queue: queue.Queue = field(
+        default_factory=lambda: queue.Queue(maxsize=2), repr=False
+    )
+    _thread: threading.Thread | None = field(default=None, repr=False)
+    _busy: bool = field(default=False, repr=False)  # one read in flight at most
+    _next_read_at: float = field(default=0.0, repr=False)
+    _engine: object | None = field(default=None, repr=False)  # worker-thread only
     _engine_failed: bool = field(default=False, repr=False)
-    _tracks: dict[int, _TrackOcr] = field(default_factory=dict, repr=False)
+    _closed: bool = field(default=False, repr=False)
+
+    def warmup(self, timeout: float = 15.0) -> bool:
+        """Load the OCR engine before the loop starts, so first reads are cheap.
+
+        The one-time model load costs ~1.7 s of CPU; doing it here avoids a
+        multi-second stall on the first live frames. Returns False if the
+        engine did not settle within ``timeout`` (the loop still runs).
+        """
+        if not self.ocr_enabled:
+            return True
+        with self._lock:
+            self._ensure_thread()
+            try:
+                # A None crop is a load-only job; the worker ignores it.
+                self._queue.put_nowait(("__warmup__", None))
+            except queue.Full:
+                return True  # a real read is already in flight
+        deadline = time.perf_counter() + timeout
+        while time.perf_counter() < deadline:
+            with self._lock:
+                if self._engine is not None or self._engine_failed:
+                    return True
+            time.sleep(0.01)
+        return False
 
     def classify(self, frame: np.ndarray, targets: list[Target]) -> None:
-        """Enrich ``targets`` in place: reaction always, name/level when read."""
-        seen: set[int] = set()
+        """Enrich ``targets`` in place: reaction now, name/level when read.
+
+        Never blocks on OCR: a read still running is skipped (the next pass
+        picks up its result), and at most one read is submitted per call.
+        """
+        self._frame += 1
+        now = time.perf_counter()
+        seen: set[tuple[int, int]] = set()
         for target in targets:
             target.reaction = reaction_from_bbox(frame, target.bbox)
             if not self.ocr_enabled:
                 continue
-            if target.track_id is None:
-                # No stable identity: never cache under id() (Python reuses ids
-                # after GC, which would leak one plate's name onto another).
-                scratch = _TrackOcr()
-                self._read(frame, target, scratch)
-                target.name, target.level = scratch.name, scratch.level
-                continue
-            key = target.track_id
-            cache = self._tracks.setdefault(key, _TrackOcr())
+            key = self._key(target.bbox)
             seen.add(key)
-            if cache.done:
-                target.name, target.level = cache.name, cache.level
-                continue
-            self._read(frame, target, cache)
-            target.name, target.level = cache.name, cache.level
-        # Forget tracks the tracker dropped so the cache cannot grow unbounded.
-        for key in [k for k in self._tracks if k not in seen]:
-            del self._tracks[key]
+            target.name, target.level = self._read_state(frame, target.bbox, key, now)
+        self._prune(seen)
 
-    def _read(self, frame: np.ndarray, target: Target, cache: _TrackOcr) -> None:
-        engine = self._get_engine()
-        if engine is None:
-            cache.done = True
-            return
-        cache.attempts += 1
-        try:
-            crop = self._crop(frame, target.bbox)
-            result, _ = engine(crop)
-        except Exception:  # OCR must never take the loop down
-            log.debug("OCR failed", exc_info=True)
-            cache.done = cache.attempts >= _OCR_ATTEMPTS
-            return
-        name, level = _parse(result)
-        if name is not None:
-            cache.name = name
-        if level is not None:
-            cache.level = level
-        if cache.name is not None or cache.attempts >= _OCR_ATTEMPTS:
-            cache.done = True
-        log.debug(
-            "OCR track=%s attempt=%d name=%r level=%r",
-            target.track_id,
-            cache.attempts,
-            cache.name,
-            cache.level,
-        )
+    def flush(self, timeout: float = 15.0) -> bool:
+        """Pump every pending read to completion; True when all settled.
 
-    def _get_engine(self) -> object | None:
-        if self._engine is not None:
-            return self._engine
-        if self._engine_failed:
-            return None
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-        except ImportError:
-            self._engine_failed = True
-            log.warning(
-                "OCR extra not installed (pip install 'wowbot[ocr]') - "
-                "name/level stay unset"
+        Offline tools and tests use this to see names synchronously; the live
+        loop never needs it.
+        """
+        deadline = time.perf_counter() + timeout
+        while True:
+            with self._lock:
+                if self._engine_failed:
+                    for entry in self._cache.values():
+                        entry.done = True
+                if not self._busy and all(e.done for e in self._cache.values()):
+                    return True
+                if not self._busy:
+                    self._pump_locked()
+            if time.perf_counter() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def reset(self) -> None:
+        """Drop cached reads - for offline passes over unrelated frames."""
+        with self._lock:
+            self._cache.clear()
+
+    def close(self, timeout: float = 2.0) -> None:
+        """Stop the OCR worker (the loop calls this on shutdown)."""
+        with self._lock:
+            self._closed = True
+            thread = self._thread
+        if thread is not None:
+            try:
+                self._queue.put_nowait(None)  # wake the worker
+            except queue.Full:
+                pass
+            thread.join(timeout)
+
+    # --- internals -------------------------------------------------------
+
+    @staticmethod
+    def _key(bbox: tuple[int, int, int, int]) -> tuple[int, int]:
+        x, y, w, h = bbox
+        return int((x + w / 2) // _GRID), int((y + h / 2) // _GRID)
+
+    def _read_state(
+        self,
+        frame: np.ndarray,
+        bbox: tuple[int, int, int, int],
+        key: tuple[int, int],
+        now: float,
+    ) -> tuple[str | None, int | None]:
+        """Return cached (name, level), submitting one read when allowed."""
+        with self._lock:
+            entry = self._cache.get(key)
+            if entry is None:
+                entry = _CacheEntry(crop=self._crop(frame, bbox), last_seen=self._frame)
+                self._cache[key] = entry
+            else:
+                entry.last_seen = self._frame
+            if self._engine_failed:
+                entry.done = True
+            elif (
+                not entry.done
+                and not entry.in_flight
+                and not self._busy
+                and now >= self._next_read_at
+            ):
+                entry.attempts += 1
+                entry.in_flight = True
+                self._busy = True
+                self._next_read_at = now + self.read_gap
+                self._ensure_thread()
+                try:
+                    self._queue.put_nowait((key, entry.crop))
+                except queue.Full:
+                    entry.in_flight = False
+                    self._busy = False
+            return entry.name, entry.level
+
+    def _pump_locked(self) -> None:
+        """Submit the next eligible read, bypassing the pacing gap (flush)."""
+        for key, entry in self._cache.items():
+            if not entry.done and not entry.in_flight:
+                entry.attempts += 1
+                entry.in_flight = True
+                self._busy = True
+                self._ensure_thread()
+                try:
+                    self._queue.put_nowait((key, entry.crop))
+                except queue.Full:
+                    entry.in_flight = False
+                    self._busy = False
+                return
+
+    def _prune(self, seen: set[tuple[int, int]]) -> None:
+        with self._lock:
+            stale = [
+                k
+                for k, e in self._cache.items()
+                if k not in seen and self._frame - e.last_seen > _CACHE_MAX_AGE
+            ]
+            for key in stale:
+                del self._cache[key]
+            overflow = len(self._cache) - _CACHE_MAX_ENTRIES
+            if overflow > 0:
+                by_age = sorted(self._cache, key=lambda k: self._cache[k].last_seen)
+                for key in by_age[:overflow]:
+                    del self._cache[key]
+
+    def _ensure_thread(self) -> None:
+        """Start the OCR worker on first use (called with the lock held)."""
+        if self._thread is None:
+            self._thread = threading.Thread(
+                target=self._worker, name="wowbot-ocr", daemon=True
             )
-            return None
+            self._thread.start()
+
+    def _worker(self) -> None:
+        while True:
+            try:
+                job = self._queue.get(timeout=0.25)
+            except queue.Empty:
+                with self._lock:
+                    if self._closed:
+                        return
+                continue
+            if job is None:
+                return
+            key, crop = job
+            if crop is None:
+                # warmup(): load the engine without touching a plate entry.
+                self._run_read(None)
+                continue
+            name, level, fatal = self._run_read(crop)
+            with self._lock:
+                self._busy = False
+                entry = self._cache.get(key)
+                if entry is None:
+                    continue  # position pruned while reading; result discarded
+                entry.in_flight = False
+                if fatal:
+                    entry.done = True
+                    self._engine_failed = True
+                    log.warning("OCR unavailable - name/level stay unset")
+                else:
+                    if name is not None:
+                        entry.name = name
+                    if level is not None:
+                        entry.level = level
+                    if entry.name is not None or entry.attempts >= _OCR_ATTEMPTS:
+                        entry.done = True
+                log.debug(
+                    "OCR key=%s attempt=%d name=%r level=%r",
+                    key,
+                    entry.attempts,
+                    entry.name,
+                    entry.level,
+                )
+
+    def _run_read(
+        self, crop: np.ndarray
+    ) -> tuple[str | None, int | None, bool]:
+        """One OCR read; returns (name, level, fatal). Worker thread only."""
+        engine = self._engine
+        if engine is None:
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+
+                engine = RapidOCR()
+            except ImportError:
+                log.warning(
+                    "OCR extra not installed (pip install 'wowbot[ocr]') - "
+                    "name/level stay unset"
+                )
+                return None, None, True
+            except Exception:
+                log.warning(
+                    "OCR engine failed to load - name/level stay unset",
+                    exc_info=True,
+                )
+                return None, None, True
+            self._engine = engine
         try:
-            self._engine = RapidOCR()
-        except Exception:
-            self._engine_failed = True
-            log.warning("OCR engine failed to load - name/level stay unset",
-                        exc_info=True)
-            return None
-        return self._engine
+            import cv2  # lazy
+
+            up = cv2.resize(crop, None, fx=_UPSCALE, fy=_UPSCALE,
+                            interpolation=cv2.INTER_CUBIC)
+            result, _ = engine(up)
+            name, level = _parse(result)
+            return name, level, False
+        except Exception:  # a failed read costs an attempt, never the loop
+            log.debug("OCR failed", exc_info=True)
+            return None, None, False
 
     @staticmethod
     def _crop(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> np.ndarray:
-        import cv2  # lazy
-
         x, y, w, h = bbox
         x0 = max(0, round(x + _CROP_X0 * w))
         y0 = max(0, round(y + _CROP_Y0 * h))
         x1 = min(frame.shape[1], round(x + _CROP_X1 * w))
         y1 = min(frame.shape[0], round(y + _CROP_Y1 * h))
-        crop = frame[y0:y1, x0:x1]
-        if _UPSCALE > 1:
-            crop = cv2.resize(
-                crop, None, fx=_UPSCALE, fy=_UPSCALE, interpolation=cv2.INTER_CUBIC
-            )
-        return crop
+        return frame[y0:y1, x0:x1].copy()
 
 
 def _parse(result: object) -> tuple[str | None, int | None]:

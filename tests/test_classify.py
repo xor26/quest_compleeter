@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -81,6 +82,39 @@ def test_reaction_empty_bbox_is_unknown() -> None:
     assert reaction_from_bbox(frame, (-50, -50, 10, 10)) == "unknown"
 
 
+def _plate_frame(
+    fill_hue: int, bg_hue: int = 20
+) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Full plate: gold name line and bar border/badge, colored bar fill.
+
+    The box a detector reports covers all of it. The gold border and text sit
+    in the neutral hue band, so a plain whole-box hue count calls a red or
+    blue bar "neutral" - exactly the failure on the recorded example frames.
+    """
+    def bgr(hue: int) -> np.ndarray:
+        return cv2.cvtColor(np.uint8([[[hue, 255, 255]]]), cv2.COLOR_HSV2BGR)[0, 0]
+
+    frame = np.full((120, 200, 3), bgr(bg_hue), dtype=np.uint8)
+    x, y, w, h = 60, 50, 80, 20
+    frame[y:y + 7, x:x + w] = bgr(30)  # name line
+    frame[y + 7:y + 19, x:x + w] = bgr(30)  # gold bar border
+    frame[y + 9:y + 17, x + 3:x + w - 8] = bgr(fill_hue)  # the fill
+    frame[y + 9:y + 17, x + w - 6:x + w] = bgr(30)  # level badge
+    return frame, (x, y, w, h)
+
+
+@pytest.mark.parametrize("bg_hue", [20, 60])  # neutral and green backgrounds
+@pytest.mark.parametrize(
+    ("fill_hue", "expected"),
+    [(5, "hostile"), (120, "friendly"), (60, "friendly"), (30, "neutral")],
+)
+def test_reaction_ignores_plate_border_name_badge_and_background(
+    fill_hue: int, expected: str, bg_hue: int
+) -> None:
+    frame, bbox = _plate_frame(fill_hue, bg_hue)
+    assert reaction_from_bbox(frame, bbox) == expected
+
+
 def test_reaction_hue_wrap_circular_mean() -> None:
     # Half the bar at hue 4, half at 176: both sit in the hostile band, which
     # wraps through 0 - the reaction must still come out hostile.
@@ -140,7 +174,7 @@ def test_parse_garbage_yields_unset() -> None:
     assert _parse([[None, "...", 0.1]]) == (None, None)
 
 
-# --- name/level: OCR path ----------------------------------------------------
+# --- name/level: OCR path (background worker) --------------------------------
 
 
 def _text_frame() -> tuple[np.ndarray, tuple[int, int, int, int]]:
@@ -150,68 +184,119 @@ def _text_frame() -> tuple[np.ndarray, tuple[int, int, int, int]]:
                 (255, 255, 255), 2, cv2.LINE_AA)
     cv2.putText(frame, "18", (180, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                 (255, 255, 255), 2, cv2.LINE_AA)
-    return frame, (70, 60, 100, 14)
+    # Box must cover the bar itself (y 50..64), not just its bottom edge:
+    # reaction is read from the bar interior, OCR still crops above the box.
+    return frame, (70, 50, 100, 14)
+
+
+def _settle(clf: Classifier, frame: np.ndarray, target: Target) -> Target:
+    """classify -> flush -> classify: submit, drain, copy onto the target."""
+    clf.classify(frame, [target])
+    assert clf.flush(timeout=60.0), "OCR worker did not settle"
+    clf.classify(frame, [target])
+    return target
 
 
 def test_ocr_reads_rendered_name_and_level() -> None:
     frame, bbox = _text_frame()
-    target = Target(bbox=bbox, track_id=1)
-    Classifier().classify(frame, [target])
+    target = _settle(Classifier(read_gap=0.0), frame, Target(bbox=bbox))
     assert target.name == "Stormscale"
     assert target.level == 18
     assert target.reaction == "hostile"  # classified in the same pass
 
 
-def test_ocr_result_cached_per_track() -> None:
+def test_ocr_result_cached_per_position() -> None:
     frame, bbox = _text_frame()
-    target = Target(bbox=bbox, track_id=7)
-    clf = Classifier()
+    clf = Classifier(read_gap=0.0)
+    _settle(clf, frame, Target(bbox=bbox))
+    entry = next(iter(clf._cache.values()))
+    assert entry.done and entry.attempts == 1
+    # Same position, fresh object: served from cache on the spot, no re-read.
+    target = Target(bbox=bbox)
     clf.classify(frame, [target])
-    cache = clf._tracks[7]
-    assert cache.done and cache.name == "Stormscale"
-    # A later frame forgets nothing: same track keeps its cached read.
-    target2 = Target(bbox=bbox, track_id=7)
-    clf.classify(frame, [target2])
-    assert target2.name == "Stormscale"
-    assert clf._tracks[7].attempts == cache.attempts  # no re-read
+    assert target.name == "Stormscale"
+    assert entry.attempts == 1
 
 
 def test_ocr_unreadable_stops_after_attempt_budget() -> None:
     frame = np.zeros((120, 260, 3), dtype=np.uint8)  # nothing to read
-    bbox = (70, 60, 100, 14)
-    clf = Classifier()
-    target = Target(bbox=bbox, track_id=3)
-    for _ in range(5):
+    target = Target(bbox=(70, 60, 100, 14))
+    clf = Classifier(read_gap=0.0)
+    for _ in range(5):  # well past the budget of 3
         clf.classify(frame, [target])
-    cache = clf._tracks[3]
-    assert cache.attempts == 3  # budget respected
-    assert cache.done
-    assert cache.name is None and cache.level is None
+        assert clf.flush(timeout=60.0)
+        clf.classify(frame, [target])
+    entry = next(iter(clf._cache.values()))
+    assert entry.attempts == 3  # budget respected
+    assert entry.done
+    assert target.name is None and target.level is None
+
+
+def test_ocr_reads_are_serial_and_paced() -> None:
+    frame, bbox = _text_frame()
+    far = (200, 60, 100, 14)  # different cache cell (center x 250 vs 120)
+    clf = Classifier(read_gap=60.0)  # a minute: nothing new may be submitted
+    clf.classify(frame, [Target(bbox=bbox)])
+    assert clf.flush(timeout=60.0)  # first read drains to done
+    clf.classify(frame, [Target(bbox=far)])  # blocked by the pacing gap
+    assert clf._cache[clf._key(far)].attempts == 0
+    # flush() bypasses the gap (offline drain) - the read happens anyway.
+    assert clf.flush(timeout=60.0)
+    assert clf._cache[clf._key(far)].attempts > 0
 
 
 def test_ocr_missing_import_degrades_to_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", None)  # ImportError
     frame, bbox = _text_frame()
-    target = Target(bbox=bbox, track_id=1)
-    Classifier().classify(frame, [target])  # must not raise
+    clf = Classifier(read_gap=0.0)
+    target = Target(bbox=bbox)
+    clf.classify(frame, [target])
+    assert clf.flush(timeout=60.0)  # worker marks the failure fatal
+    clf.classify(frame, [target])
     assert target.name is None and target.level is None
     assert target.reaction == "hostile"  # reaction never depends on OCR
+    # Later frames settle immediately without touching the dead engine.
+    clf.classify(frame, [Target(bbox=bbox)])
+    assert clf.flush(timeout=1.0)
 
 
 def test_ocr_disabled_skips_engine_entirely() -> None:
     frame, bbox = _text_frame()
-    target = Target(bbox=bbox, track_id=1)
+    target = Target(bbox=bbox)
     clf = Classifier(ocr_enabled=False)
+    assert clf.warmup()  # nothing to warm up
     clf.classify(frame, [target])
     assert target.name is None and target.level is None
     assert target.reaction == "hostile"
-    assert clf._tracks == {}  # no cache without OCR
+    assert clf._cache == {}  # no cache without OCR
+    assert clf._thread is None  # ...and no worker thread either
 
 
-def test_classify_forgets_dropped_tracks() -> None:
-    frame, bbox = _text_frame()
+def test_warmup_loads_engine_before_any_plate_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeOCR:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __call__(self, image):
+            return [], None
+
+    monkeypatch.setitem(
+        sys.modules, "rapidocr_onnxruntime", SimpleNamespace(RapidOCR=FakeOCR)
+    )
     clf = Classifier()
-    clf.classify(frame, [Target(bbox=bbox, track_id=1)])
-    assert 1 in clf._tracks
-    clf.classify(frame, [])  # tracker dropped the track
-    assert clf._tracks == {}
+    try:
+        assert clf.warmup(timeout=5.0)
+        assert clf._engine is not None
+        assert clf._cache == {}  # no plate needed to trigger the load
+    finally:
+        clf.close()
+
+
+def test_ocr_cache_prunes_stale_positions() -> None:
+    frame, bbox = _text_frame()
+    clf = Classifier(read_gap=0.0)
+    clf.classify(frame, [Target(bbox=bbox)])
+    assert clf._cache  # position remembered
+    for _ in range(31):  # longer than the grace period, plate never returns
+        clf.classify(frame, [])
+    assert clf._cache == {}

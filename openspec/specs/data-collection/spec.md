@@ -7,15 +7,15 @@ Capture game frames into a structured, provenance-tracked corpus so downstream l
 ## Requirements
 
 ### Requirement: Fixed combat output
-The capture tool SHALL write every saved frame of stage 1 to the fixed directory `data/frames/combat/`, so the corpus is a single, clearly delimited combat collection and no flag is required to run the tool.
+The capture tool SHALL write every saved frame to the `source/` directory inside its output root (default `frames/source/`), keeping raw captures in one clearly delimited place next to the `preview/` and `labeled/` trees, with no scenario flag required to run the tool.
 
 #### Scenario: Normal capture
-- **WHEN** the tool runs and saves frames
-- **THEN** saved frames are written under `data/frames/combat/` and no frames appear outside that directory
+- **WHEN** the tool runs and saves frames with default arguments
+- **THEN** saved frames appear only under `frames/source/` and nowhere else in the output root
 
 #### Scenario: Legacy frames untouched
-- **WHEN** pre-existing files already sit in `data/frames/` (flat, from earlier runs)
-- **THEN** they are neither overwritten nor moved; new frames continue from the highest existing sequence number in `data/frames/combat/`
+- **WHEN** pre-existing files already sit in the output directory
+- **THEN** they are neither overwritten nor moved; new frames continue from the highest existing sequence number
 
 ### Requirement: Near-duplicate suppression
 The tool SHALL NOT save a frame that is visually near-identical to the previously saved frame of the same session, so static scenes do not flood the corpus.
@@ -29,11 +29,11 @@ The tool SHALL NOT save a frame that is visually near-identical to the previousl
 - **THEN** the changed frame is saved and the skipped counter stops incrementing for it
 
 ### Requirement: Frame manifest
-The tool SHALL record one append-only JSON manifest entry per saved frame containing its filename, wall-clock timestamp, scenario (the fixed value `combat` in stage 1), and pixel dimensions, written at the moment the frame is saved.
+The tool SHALL record one append-only JSONL manifest entry per saved frame, written to `manifest.jsonl` in the parent directory of the output root (the project root for the default output), containing the frame's project-root-relative path, wall-clock timestamp, session identifier, and pixel dimensions — appended at the moment the frame is verified on disk.
 
 #### Scenario: Completed session
 - **WHEN** a session saves N frames
-- **THEN** the manifest contains N new entries, each naming a file that exists on disk with matching scenario and dimensions
+- **THEN** the manifest contains N new entries, each naming a file that exists on disk with matching dimensions
 
 #### Scenario: Interrupted session
 - **WHEN** the user interrupts a running capture session

@@ -14,6 +14,10 @@ window:
 
 perception:
   detector: yolo          # nameplates | yolo
+  # Names/levels are read by OCR; the engine is preloaded at startup so only
+  # its steady-state reads (~40 ms, paced to 1 s) compete with the game.
+  # Set false if you want reaction-only targeting at max frame rate.
+  ocr: true
   nameplates:
     hsv_lower: [0, 120, 90]
     hsv_upper: [12, 255, 255]
@@ -27,7 +31,12 @@ perception:
   yolo:
     model_path: best.pt   # trained checkpoint at the project root
     confidence: 0.4
-    device: cuda
+    # The GPU is usually saturated by the game itself: a CUDA inference then
+    # queues behind WoW's frames (~480 ms at imgsz 1280 -> ~2 fps). CPU at
+    # imgsz 960 is ~80 ms with mAP50 0.98 vs 0.99 at 1280 - much steadier.
+    # Use `device: cuda, imgsz: 640` only if the game is GPU-idle/capped.
+    device: cpu
+    imgsz: 960            # explicit: never let ultralytics pick 1280 by default
 
 control:
   keybinds:

@@ -21,7 +21,6 @@ from .control.input import InputController
 from .control.safety import Safety
 from .perception.classify import Classifier
 from .perception.detector import make_detector
-from .perception.tracking import CentroidTracker
 from .preview import PreviewWindow
 from .telemetry.metrics import LatencyTracker
 
@@ -35,8 +34,12 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
     safety = Safety(cfg.safety)
     grabber = make_grabber(cfg.capture)
     detector = make_detector(cfg.perception)
-    tracker = CentroidTracker()
-    classifier = Classifier()
+    classifier = Classifier(ocr_enabled=cfg.perception.ocr)
+    if cfg.perception.ocr:
+        # Pay the one-time model-load cost before capture starts, not on the
+        # first frames where it would stall the loop for ~1.7 s.
+        log.info("warming up OCR engine ...")
+        classifier.warmup()
     brain = Brain(cfg)
     controller = InputController(
         cfg.control,
@@ -55,6 +58,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
         cfg.capture.backend,
         preview,
     )
+    last_ts: float | None = None
     try:
         while not safety.stop_requested:
             frame = grabber.latest()
@@ -71,8 +75,14 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                 continue
 
             image, ts = frame
+            if ts == last_ts:
+                # The capture thread has not produced a new frame: re-running
+                # YOLO (and repainting the window) would burn CPU for nothing.
+                time.sleep(0.001)
+                continue
+            last_ts = ts
             t0 = time.perf_counter()
-            targets = list(tracker.update(detector.detect(image, ts)))
+            targets = list(detector.detect(image, ts))
             classifier.classify(image, targets)  # reaction/name/level enrichment
             t1 = time.perf_counter()
 
@@ -108,6 +118,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
         log.info("interrupted")
     finally:
         grabber.stop()
+        classifier.close()
         if window is not None:
             window.close()
         metrics.log_summary()

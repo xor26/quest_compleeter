@@ -1,1 +1,1 @@
-"""Detection, tracking, and target representation."""
+"""Detection and target representation."""
