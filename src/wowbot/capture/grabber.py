@@ -15,6 +15,7 @@ captured (no taskbar, no neighbouring monitor) even if the window moves.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -31,6 +32,51 @@ Region = tuple[int, int, int, int]  # left, top, width, height (virtual-screen p
 RegionResolver = Callable[[], "Region | None"]
 
 REGION_RECHECK_S = 2.0
+
+# "Device[0] Output[1]: Res:(1920, 1080) Rot:0 Primary:False"
+_OUTPUT_RE = re.compile(
+    r"Device\[(\d+)\]\s+Output\[(\d+)\]:\s+Res:\((\d+),\s*(\d+)\).*?Primary:(True|False)"
+)
+
+
+def dxgi_output_index(
+    output_info: str, rect: tuple[int, int, int, int], device_idx: int = 0
+) -> int:
+    """Pick the DXGI output showing the mss monitor at ``rect`` (l, t, w, h).
+
+    mss numbers displays in ``EnumDisplayMonitors`` order and bettercam numbers
+    them per adapter in DXGI's own order, so ``monitor - 1`` can select the
+    wrong screen - it did: with a 3440x1440 primary and a 1920x1080 secondary
+    it captured the secondary. Match on geometry instead: resolution first,
+    then the primary flag (the primary display always sits at virtual (0, 0)),
+    then output order as a last resort.
+    """
+    left, top, width, height = rect
+    outputs = [
+        (int(out), (int(w), int(h)), primary == "True")
+        for dev, out, w, h, primary in _OUTPUT_RE.findall(output_info)
+        if int(dev) == device_idx
+    ]
+    matches = [o for o in outputs if o[1] == (width, height)]
+    if not matches:
+        raise RuntimeError(
+            f"bettercam: no output is {width}x{height} on device {device_idx}: "
+            f"{output_info!r}"
+        )
+    if len(matches) == 1:
+        return matches[0][0]
+    wants_primary = (left, top) == (0, 0)
+    flagged = [o for o in matches if o[2] is wants_primary]
+    if len(flagged) == 1:
+        return flagged[0][0]
+    log.warning(
+        "bettercam: %d outputs are %dx%d; taking output %d",
+        len(matches),
+        width,
+        height,
+        matches[0][0],
+    )
+    return matches[0][0]
 
 
 class FrameGrabber(Protocol):
@@ -177,7 +223,8 @@ class BettercamGrabber(_ThreadedGrabber):
             mon = sct.monitors[self.cfg.monitor]
         self._origin = (mon["left"], mon["top"])
         self._size = (mon["width"], mon["height"])
-        output_idx = max(0, self.cfg.monitor - 1)
+        rect = (mon["left"], mon["top"], mon["width"], mon["height"])
+        output_idx = dxgi_output_index(bettercam.output_info(), rect)
         camera = bettercam.create(output_idx=output_idx, output_color="BGRA")
         if camera is None:
             raise RuntimeError(f"bettercam: no DXGI output {output_idx}")

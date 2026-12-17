@@ -95,7 +95,10 @@ _UPSCALE = 2
 _FAST_DET_LIMIT = 2000
 # ocr_mode="rec": strips relative to the bar box (x, y, w, h), in multiples of
 # w / h. EXPERIMENTAL - tune with tools/review_classification.py on real frames.
-_NAME_STRIP = (-0.5, 1.5, -1.6, 0.2)  # x0, x1, y0, y1
+# The rec model reads a strip as one line: too much empty margin around the
+# text and it returns nothing (score 1e-50), so the strips hug the text.
+# Name line measured on real frames: x[+0.02,+0.86] y[-0.15,+0.70] of the box.
+_NAME_STRIP = (-0.1, 0.9, -0.25, 0.75)  # x0, x1, y0, y1
 _BADGE_STRIP = (0.9, 1.6, -0.6, 1.4)
 OCR_MODES = ("full", "fast", "rec")
 _OCR_ATTEMPTS = 3  # per position - names are stable, a few reads are enough
@@ -411,7 +414,15 @@ class Classifier:
         if self.ocr_threads:
             kwargs.update(intra_op_num_threads=self.ocr_threads, inter_op_num_threads=1)
         if self.ocr_mode == "fast":
-            kwargs.update(det_limit_type="max", det_limit_side_len=_FAST_DET_LIMIT)
+            # det_model_path=None is required: rapidocr-onnxruntime 1.2.3 strips
+            # the det_ prefix from every det_* kwarg and then reads det_dict
+            # ['model_path'], so any det_* kwarg without it raises KeyError.
+            # None makes it fall back to the packaged detection model.
+            kwargs.update(
+                det_limit_type="max",
+                det_limit_side_len=_FAST_DET_LIMIT,
+                det_model_path=None,
+            )
         return RapidOCR(**kwargs)
 
     def _recognize(self, engine, crop) -> object:
@@ -426,7 +437,10 @@ class Classifier:
             ]
             if not strips:
                 return []
-            rows, _ = engine.text_rec(strips)
+            # rapidocr-onnxruntime 1.2.x exposes ``text_recognizer``; older
+            # builds used ``text_rec`` - accept either.
+            recog = getattr(engine, "text_recognizer", None) or engine.text_rec
+            rows, _ = recog(strips)
             return [[None, text, score] for text, score in rows]
         up = cv2.resize(crop, None, fx=_UPSCALE, fy=_UPSCALE, interpolation=cv2.INTER_CUBIC)
         if self.ocr_mode == "fast":
@@ -493,7 +507,13 @@ def _region(
 
 
 def _parse(result: object) -> tuple[str | None, int | None]:
-    """Split RapidOCR output (list of [box, text, score]) into name and level."""
+    """Split RapidOCR output (list of [box, text, score]) into name and level.
+
+    Token-level, not entry-level: rec mode reads a whole line as one string
+    ("Stormscale 18"), and det+rec may glue the badge digits to the name too.
+    A standalone 1-2 digit token is always the level (never a name part -
+    names must contain letters), wherever it appears.
+    """
     if not result:
         return None, None
     name_parts: list[str] = []
@@ -506,10 +526,12 @@ def _parse(result: object) -> tuple[str | None, int | None]:
         text = text.strip()
         if not text:
             continue
-        if level is None and _LEVEL_RE.match(text):
-            level = int(text)
-            continue
-        name_parts.append(text)
+        for token in text.split():
+            if _LEVEL_RE.match(token):
+                if level is None:
+                    level = int(token)
+                continue  # pure digits never belong in a name
+            name_parts.append(token)
     name = " ".join(name_parts).strip()
     if name and not _NAME_RE.search(name):
         name = None  # pure garbage (punctuation/digits) - not a name

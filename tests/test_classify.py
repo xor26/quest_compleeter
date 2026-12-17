@@ -178,15 +178,21 @@ def test_parse_garbage_yields_unset() -> None:
 
 
 def _text_frame() -> tuple[np.ndarray, tuple[int, int, int, int]]:
-    """Bar with rendered name above it and a level badge at the right."""
+    """Plate as the detector sees it: box covers name line + bar + badge.
+
+    Matches measured real frames: the name sits inside the box top, the bar
+    fills the bottom half, and the level badge is at the bar's right end
+    (slightly past the box edge, like the real one).
+    """
     frame, _ = _bar_frame(5, bar_w=100, frame_w=260)
-    cv2.putText(frame, "Stormscale", (14, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+    cv2.putText(frame, "Stormscale", (72, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 (255, 255, 255), 2, cv2.LINE_AA)
-    cv2.putText(frame, "18", (180, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+    cv2.putText(frame, "18", (165, 63), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                 (255, 255, 255), 2, cv2.LINE_AA)
-    # Box must cover the bar itself (y 50..64), not just its bottom edge:
-    # reaction is read from the bar interior, OCR still crops above the box.
-    return frame, (70, 50, 100, 14)
+    # Box = (70, 34, 100, 30): name y36..48 (fractions 0.07..0.47), bar
+    # y50..64 (0.53..1.0). Reaction fill (0.55..0.85 -> y50.5..59.5, x80..155)
+    # stays pure bar: the name is above it, the badge right of it.
+    return frame, (70, 34, 100, 30)
 
 
 def _settle(clf: Classifier, frame: np.ndarray, target: Target) -> Target:
@@ -317,7 +323,7 @@ def _fake_engine(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
             self.calls.append(kwargs)
             return [[None, "Stormscale", 0.9], [None, "18", 0.9]], None
 
-        def text_rec(self, images):
+        def text_recognizer(self, images):  # rapidocr-onnxruntime 1.2.x API
             return [("Stormscale", 0.9), ("18", 0.9)], 0.0
 
     monkeypatch.setitem(
@@ -350,6 +356,44 @@ def test_rec_mode_reads_name_and_badge_strips(monkeypatch: pytest.MonkeyPatch) -
     assert isinstance(strips, list) and len(strips) == 2
     assert all(s.size for s in strips)
     assert _parse(clf._recognize(clf._new_engine(), strips)) == ("Stormscale", 18)
+
+
+def test_rec_mode_falls_back_to_old_text_rec_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Older rapidocr builds exposed ``text_rec`` instead of ``text_recognizer``."""
+
+    class OldOCR:
+        def __init__(self, **kwargs):
+            pass
+
+        def text_rec(self, images):
+            return [("Stormscale", 0.9), ("18", 0.9)], 0.0
+
+    monkeypatch.setitem(
+        sys.modules, "rapidocr_onnxruntime", SimpleNamespace(RapidOCR=OldOCR)
+    )
+    clf = Classifier(ocr_mode="rec")
+    frame, bbox = _text_frame()
+    out = clf._recognize(clf._new_engine(), clf._ocr_input(frame, bbox))
+    assert _parse(out) == ("Stormscale", 18)
+
+
+def test_rec_mode_reads_rendered_text() -> None:
+    """End-to-end rec-only read against the real rapidocr engine."""
+    pytest.importorskip("rapidocr_onnxruntime")
+    frame, bbox = _text_frame()
+    target = _settle(Classifier(read_gap=0.0, ocr_mode="rec"), frame, Target(bbox=bbox))
+    assert target.name == "Stormscale"
+    assert target.level == 18
+
+
+def test_parse_splits_glued_level_token() -> None:
+    """Rec reads a line as one string: 'Stormscale 18' + badge '18' must split."""
+    glued = [[None, "Stormscale 18", 0.9], [None, "18", 0.9]]
+    assert _parse(glued) == ("Stormscale", 18)
+    assert _parse([[None, "Max Pappas 42", 0.9]]) == ("Max Pappas", 42)
+    assert _parse([[None, "18", 0.9]]) == (None, 18)
 
 
 def test_unknown_ocr_mode_rejected() -> None:

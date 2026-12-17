@@ -38,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="directory of recorded frames to sample")
     parser.add_argument("--samples", type=int, default=12,
                         help="evenly spaced source frames to include (0 = all)")
+    parser.add_argument("--ocr-mode", default="full", choices=["full", "fast", "rec"],
+                        help="OCR pipeline to review (accuracy A/B for task 5.2)")
     parser.add_argument("--out", default="classification_review.html")
     return parser
 
@@ -99,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     # No tracker: sampled frames are unrelated, so a shared identity would let
     # one frame's cached name leak onto another's plate. Untracked targets read
     # fresh (see Classifier.classify), which is what an offline pass wants.
-    classifier = Classifier()
+    classifier = Classifier(ocr_mode=args.ocr_mode)
 
     cards: list[str] = []
 

@@ -8,7 +8,7 @@ def test_defaults_are_safe() -> None:
     assert settings.perception.ocr is True
     assert settings.perception.yolo.imgsz == 960
     assert len(settings.control.keybinds.rotation) == 3
-    assert settings.perception.yolo.threads == 4
+    assert settings.perception.yolo.threads == 8
     assert settings.perception.ocr_threads == 1
     assert settings.perception.ocr_mode == "full"
     assert settings.capture.target_fps == 20

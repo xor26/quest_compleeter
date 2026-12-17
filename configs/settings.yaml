@@ -19,9 +19,12 @@ perception:
   # Set false if you want reaction-only targeting at max frame rate.
   ocr: true
   ocr_threads: 1          # onnxruntime threads for OCR (reads are seconds apart)
-  # full: stock det+rec (~0.4-0.8 s/read) | fast: detector not upscaled, no angle
-  # classifier (~10x cheaper, same text on synthetic plates) | rec: experimental.
-  # Switch to fast after tools/review_classification.py confirms names/levels.
+  # full: stock det+rec (~0.4-0.9 s/read) | fast: detector not upscaled, no angle
+  # classifier (~2x cheaper) | rec: experimental, ~37x cheaper but garbles names.
+  # 2026-12-17 review (tools/review_classification.py --ocr-mode, reference +
+  # 12 frames): fast differs from full on 13/16 cards, rec reads more names but
+  # less accurately - neither clears its gate. Keep full; re-check after OCR
+  # or model changes.
   ocr_mode: full
   nameplates:
     hsv_lower: [0, 120, 90]
@@ -34,11 +37,11 @@ perception:
     persist_frames: 3     # must appear in N of the last...
     persist_window: 5     # ...M frames to survive false-positive filtering
   yolo:
-    # PyTorch on CPU stalls badly when the game keeps the cores busy (benchmark:
-    # 1-3 fps under load). Export once and point this at the result:
+    # PyTorch on CPU stalls badly when the game keeps the cores busy; the
+    # exported ONNX model measured ~2x faster under load on this PC (see the
+    # README performance section). Export once with:
     #   python tools/export_model.py   -> best.onnx + best_openvino_model/
-    #   model_path: best_openvino_model   (or best.onnx)
-    model_path: best.pt   # trained checkpoint at the project root
+    model_path: best.onnx   # exported model at the project root (best.pt also works)
     confidence: 0.4
     # The GPU is usually saturated by the game itself: a CUDA inference then
     # queues behind WoW's frames (~480 ms at imgsz 1280 -> ~2 fps). CPU at
@@ -46,7 +49,7 @@ perception:
     # Use `device: cuda, imgsz: 640` only if the game is GPU-idle/capped.
     device: cpu
     imgsz: 960            # input width; height follows the capture aspect (960x416 at 21:9)
-    threads: 4            # inference threads; more is slower while the game runs
+    threads: 8            # benchmark under load: 8 best for ONNX (67 ms p50); 12+ regresses
 
 control:
   keybinds:

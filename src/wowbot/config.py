@@ -56,7 +56,9 @@ class YoloConfig(BaseModel):
     # Intra-op compute threads for inference. The game, the detector and OCR
     # share the CPU; letting each runtime spawn one thread per core
     # oversubscribes it. null = the runtime's own default (all cores).
-    threads: int | None = Field(default=4, gt=0)
+    # 8 won the under-load sweep on the operator's i5-13600KF with the ONNX
+    # export (12+ regresses); the .pt path prefers 4.
+    threads: int | None = Field(default=8, gt=0)
 
     @field_validator("imgsz")
     @classmethod

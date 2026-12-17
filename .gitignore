@@ -192,6 +192,15 @@ docs/_build/
 build/
 dist/
 
+# Exported models (regenerate with tools/export_model.py)
+*.onnx
+best_openvino_model/
+
+# Training/validation plots and review pages (regenerate with the tools)
+runs/
+review_*.html
+val_review_*.html
+
 # Test coverage
 .coverage
 .coverage.*

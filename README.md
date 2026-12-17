@@ -53,38 +53,57 @@ window stops the bot; Ctrl+C in the terminal works too. If the window says
 ### Performance
 
 The game keeps the GPU at ~99 % and most CPU cores busy, so detection runs on
-CPU and has to share it. Measured offline with `tools/bench_detection.py`
-(a YOLOv8n-size stand-in model, 3440x1440 frames, `imgsz: 960` -> 960x416 input,
-16 busy-loop processes on a
-20-core Linux machine standing in for the game; re-run it on your PC):
+CPU and has to share it. Two measurements on the operator's PC (i5-13600KF,
+14C/20T, 3440x1440, WoW running) show what the shipped settings buy.
 
-| backend | threads | p50 | fps |
+Live loop, 60 s dry-run with OCR on and the preview open (stage table printed
+on stop) - old defaults vs `configs/settings.yaml`:
+
+| stage p50 ms | old defaults (`.pt`, 4 threads, capture 60) | shipped (`best.onnx`, 8 threads, capture 20) |
+|---|---|---|
+| capture_age | 16.0 | 15.4 |
+| preprocess | 5.5 | 4.1 |
+| infer | 76.2 | 47.3 |
+| postprocess | 1.1 | 0.2 |
+| classify | 0.2 | 0.3 |
+| preview | 22.4 | 7.7 |
+| **loop fps (median)** | **7.2** | **10.9** |
+
+Offline, `tools/bench_detection.py --load 1` (load matching the game's
+measured 1.4 cores; 40 frames, 3440x1440 -> `imgsz: 960`):
+
+| backend | threads | total p50 | fps |
 |---|---|---|---|
-| PyTorch `.pt` (ultralytics) | 2-all | 250-930 ms | 0.8-3 |
-| ONNX Runtime `.onnx` | 4 | 46 ms | 20 |
-| OpenVINO `*_openvino_model` | 4 | 28 ms | 34 |
+| PyTorch `.pt` | 4 | 77.3 ms | 13.0 |
+| ONNX Runtime `.onnx` (shipped) | 8 | **45.2 ms** | **22.3** |
 
-PyTorch's CPU threads stall when they are preempted, which matches the
-~2.5 fps seen live. Recommended setup:
+Capture on its own costs **24 % of one core at `target_fps: 20` vs 43 % at 60**
+(`tools/measure_capture_cpu.py`), which is why the default dropped to 20.
+PyTorch's CPU threads stall when they are preempted, which is what made the
+`.pt` backend crawl live; the exported ONNX model at 8 threads is ~1.7x faster
+under the same load. OpenVINO remains the alternative for other CPUs.
+
+Recommended setup (already applied in `settings.yaml`, which ships
+`best.onnx` + `threads: 8`):
 
 ```powershell
 pip install -e ".[export,openvino]"
 python tools/export_model.py                  # best.onnx + best_openvino_model/
 python tools/validate_model.py --model best_openvino_model --device cpu   # mAP50 within 0.01 of best.pt
-python tools/bench_detection.py --model best_openvino_model --threads 2,4,6 --load 8
+python tools/bench_detection.py --threads 2,4,6,8 --load 1   # pick the fastest row for your CPU
 ```
 
-Then set `perception.yolo.model_path: best_openvino_model` (or `best.onnx`)
-and `perception.yolo.threads` to the fastest row. Other knobs in
-`configs/settings.yaml`:
+Then set `perception.yolo.model_path` and `perception.yolo.threads` to the
+fastest row. Other knobs in `configs/settings.yaml`:
 
 - `perception.ocr_mode: fast` - OCR reads ~10x cheaper (the stock text
   detector enlarges every plate crop ~2.3x). Switch after
   `tools/review_classification.py` shows the same names/levels as `full`.
 - `perception.ocr_threads` (default 1), `capture.target_fps` (default 20),
   `capture.region: window` (capture only the game's client area),
-  `capture.backend: bettercam` (DXGI, `pip install -e ".[capture-dx]"`),
-  `preview.fps` (default 15).
+  `capture.backend: bettercam` (DXGI, `pip install -e ".[capture-dx]"`; measured
+  at twice mss's CPU and half its grab rate on the reference PC, so mss stays
+  the default), `preview.fps` (default 15).
 - `perception.ocr: false` - reaction-only targeting, no names/levels.
 
 The preview HUD's second line shows the median time per stage
@@ -100,6 +119,7 @@ python tools/validate_model.py                            # best.pt metrics + ov
 python tools/replay.py                                    # offline replay harness
 python tools/export_model.py                              # best.pt -> ONNX / OpenVINO
 python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency under CPU load
+python tools/measure_capture_cpu.py --fps 20,60           # capture-thread CPU with the game up
 python tools/install_addon.py --client wotlk --addons-dir <AddOns>  # bridge addon (vanilla|tbc|wotlk)
 ```
 

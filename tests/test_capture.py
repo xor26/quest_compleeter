@@ -10,6 +10,7 @@ from wowbot.capture.grabber import (
     REGION_RECHECK_S,
     BettercamGrabber,
     _ThreadedGrabber,
+    dxgi_output_index,
 )
 from wowbot.config import CaptureConfig
 
@@ -78,3 +79,45 @@ def test_bettercam_region_is_monitor_relative() -> None:
     # Clipped to the output; a window on another monitor -> whole output.
     assert grabber.monitor_region((5000, 0, 800, 600)) == (3080, 0, 3440, 600)
     assert grabber.monitor_region((0, 0, 800, 600)) is None
+
+
+# The live layout on the operator's PC: 3440x1440 primary (the game) and a
+# 1920x1080 secondary, enumerated in the opposite order by mss and DXGI.
+_TWO_OUTPUTS = (
+    "Device[0] Output[0]: Res:(3440, 1440) Rot:0 Primary:True\n"
+    "Device[0] Output[1]: Res:(1920, 1080) Rot:0 Primary:False\n"
+)
+
+
+def test_dxgi_output_matches_geometry_not_monitor_index() -> None:
+    # `monitor - 1` returned output 1 for mss monitor 2, i.e. the secondary
+    # screen: the bug the live bettercam test caught.
+    assert dxgi_output_index(_TWO_OUTPUTS, (0, 0, 3440, 1440)) == 0
+    assert dxgi_output_index(_TWO_OUTPUTS, (3440, 84, 1920, 1080)) == 1
+    assert dxgi_output_index(_TWO_OUTPUTS, (0, 0, 3440, 1440)) != max(0, 2 - 1)
+
+
+def test_dxgi_output_equal_resolutions_use_the_primary_flag() -> None:
+    twins = (
+        "Device[0] Output[0]: Res:(1920, 1080) Rot:0 Primary:False\n"
+        "Device[0] Output[1]: Res:(1920, 1080) Rot:0 Primary:True\n"
+    )
+    # The primary display always sits at virtual (0, 0).
+    assert dxgi_output_index(twins, (0, 0, 1920, 1080)) == 1
+    assert dxgi_output_index(twins, (1920, 0, 1920, 1080)) == 0
+
+
+def test_dxgi_output_only_considers_the_requested_device() -> None:
+    two_devices = (
+        "Device[0] Output[0]: Res:(3440, 1440) Rot:0 Primary:True\n"
+        "Device[1] Output[0]: Res:(3440, 1440) Rot:0 Primary:False\n"
+    )
+    assert dxgi_output_index(two_devices, (0, 0, 3440, 1440), device_idx=0) == 0
+    assert dxgi_output_index(two_devices, (0, 0, 3440, 1440), device_idx=1) == 0
+
+
+def test_dxgi_output_unknown_resolution_fails_loudly() -> None:
+    import pytest
+
+    with pytest.raises(RuntimeError, match="no output is 800x600"):
+        dxgi_output_index(_TWO_OUTPUTS, (0, 0, 800, 600))
