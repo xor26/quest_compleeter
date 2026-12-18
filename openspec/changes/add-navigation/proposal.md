@@ -2,17 +2,18 @@
 
 ## Why
 
-To complete quests, the bot has to get from one place to another: to a quest giver, to the area where the quest mobs are, and back. The combat loop only moves a few steps toward a selected target. Once the bridge reports position and zone, the bot can travel to points and follow routes.
+To complete quests, and to grind beyond the mobs that walk into Tab range, the bot has to get from one place to another: to a quest giver, to the area where the quest mobs are, and along a grinding path. The combat loop only steps forward or turns on a UI error. The bridge already reports the map position and, where the client allows it, the facing, so the bot can travel to points and follow routes.
 
-Navigation must not need anything from the server or from the client's game files. It uses only what the bridge reports and what the bot measures itself.
+Navigation must not need anything from the server or from the client's game files. It uses only what the bridge paints and what the bot measures itself.
 
 ## What Changes
 
-- **Coordinates without game files**: positions stay in the bridge's zone-relative map units (0–1). The yards-per-map-unit scale of each zone is **measured by the bot**: hold forward for a known time at run speed (~7 yd/s), compare the distance moved on the map, and cache the result per zone in `data/zone_scale.json`. Zone keys are the quest database's zone ids (see `add-quest-automation`).
-- **Go-to-point travel**: turn toward a target point (facing from the bridge where available, otherwise estimated from the last few positions while moving), hold forward, stop inside the arrival radius. Quest planning uses this to reach the spawn areas and NPC positions from the quest database.
-- **Routes**: a route is a named list of waypoints (`zone`, `x`, `y`) in `data/routes/*.json`. **Record mode** (`tools/record_route.py`) saves a waypoint every N yards while the operator walks the path. Routes are for paths where straight-line travel gets stuck (around mountains, through towns, into caves). Looped (grind) and one-way (travel) routes are supported.
-- **Stuck recovery**: if the position does not change by more than M yards in T seconds while moving forward, try jump, then strafe left/right, then step back; give up after K attempts and stop with a log line.
-- **Combat interruption**: when the combat FSM leaves `idle`, navigation pauses and resumes toward the same point or the nearest remaining waypoint afterwards.
+- **Map id instead of zone id (bridge record v4)**: `C_Map.GetPlayerMapPosition` returns coordinates relative to the map `C_Map.GetBestMapForUnit("player")` picks (a zone, a city, a cave), so positions are only comparable, and a scale only valid, within one such map. The bridge's zone field becomes that `uiMapID`. It needs no zone name table, so the install tool stops writing one and the record works in every client language. The record version goes to 4, so an old addon is reported as needing a reinstall instead of sending zone 0.
+- **Coordinates without game files**: positions stay in the bridge's map units (0–1). The yards per map unit of each map are **measured by the bot**: hold forward for a known time at run speed (7 yd/s), compare the distance moved on the map, and cache the result per map id in `data/map_scale.json`. Maps are assumed 3:2 (the world map canvas) unless the bridge reports facing, which lets one move measure both axes.
+- **Go-to-point travel**: turn toward a target point (facing from the bridge where available, otherwise estimated from the last positions while moving), hold forward, stop inside the arrival radius.
+- **Routes**: a route is a named list of waypoints (`map`, `x`, `y`) in `data/routes/<name>.json`. **Record mode** (`tools/record_route.py`) saves a waypoint every N yards while the operator walks the path. Looped routes are grind paths (the combat loop looks for targets along them); one-way routes and single points are travel (the bot only fights back).
+- **Stuck recovery**: if the position moves less than M yards in T seconds while forward is held, try jump, strafe left, strafe right (when their keys are set), then step back and turn; stop navigation with a log line after K failed tries.
+- **Combat interruption**: navigation only drives while the combat loop is looking for a target and the player is out of combat. It releases forward when combat takes over, and afterwards resumes toward the same point or the nearest of the next few waypoints.
 
 ## Capabilities
 
@@ -20,9 +21,13 @@ Navigation must not need anything from the server or from the client's game file
 
 - `navigation`: moving the player to points and along recorded routes.
 
+### Modified Capabilities
+
+- `game-state`: the bridge reports the map id of the position instead of a zone id from a name table (record v4).
+
 ## Impact
 
-- **New**: `src/wowbot/nav/` (coords and zone scale, facing estimator, go-to, route follower, stuck detector), `tools/record_route.py`, `tools/calibrate_zone.py`.
-- **Code**: `brain/fsm.py` (travel state), `control/input.py` (movement holds), config `nav.*`.
-- **Depends on**: `add-addon-state-bridge`, `add-safety-controls`; integrates with `add-combat-loop`; zone ids from `add-quest-automation`'s database import.
-- **Out of scope**: automatic pathfinding over navmeshes, flying, swimming routes, transports, cross-continent travel. Reading server data or client game files (DBC).
+- **New**: `src/wowbot/nav/` (coords and map scale store, calibration, facing tracker, go-to, route recorder and follower, stuck detector, navigator), `tools/record_route.py`, `tools/map_scale.py`.
+- **Code**: `brain/fsm.py` (travel), `brain/combat.py` (look for targets only on grind routes), `control/input.py` (a movement hold on a held key extends or ends it), config `nav.*` and more `combat.movement` keys, the bridge encoder and decoder (`map_id`, v4), `tools/install_addon.py` (no zone table), the recorder (map scales and route in `session.json`).
+- **Changes another plan**: `add-quest-automation` maps the bridge's `uiMapID` to its database zones offline instead of shipping a zone name table to the addon.
+- **Out of scope**: pathfinding over navmeshes, flying, swimming, transports, travel across maps (a route may cross a map boundary, a single point may not), corpse runs. Reading server data or client game files (DBC).

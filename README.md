@@ -13,7 +13,8 @@ src/wowbot/
   loop.py                 real-time capture -> perceive -> decide -> act loop
   capture/                frame grabber (threaded latest-frame slot)
   perception/             detector protocol, nameplate CV, YOLO, tracker
-  brain/                  GameState, FSM, rotation policy
+  brain/                  GameState, FSM, rotation policy, combat loop
+  nav/                    map scale, facing, go-to-point, routes, stuck recovery
   control/                input wrapper, humanized timing, safety
   telemetry/              latency metrics, session recorder
 tools/                    data collection + offline replay harness
@@ -102,6 +103,8 @@ python tools/replay.py --session data/telemetry/<session> # re-run the brain ove
 python tools/export_model.py                              # best.pt -> ONNX / OpenVINO
 python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency under CPU load
 python tools/install_addon.py --addons-dir <AddOns> --interface <n>  # bridge addon (12.x client)
+python tools/record_route.py --name <route> [--loop]   # walk a path in game, save it as a route
+python tools/map_scale.py list                         # measured map sizes (also: set, forget)
 ```
 
 ## Session recordings
@@ -121,7 +124,7 @@ not deleted automatically.
 ## Bridge addon
 
 `addon/QuestCompleeterBridge` paints the player's state (HP, power, target,
-cooldowns, range, map position, zone, facing, form, last UI error) into a
+cooldowns, range, map position and map id, facing, form, last UI error) into a
 108 px strip at the top-left of the screen; the bot decodes it every frame. It
 runs on the modern 12.x client, where HP and power are secret to addons: the
 addon paints HP, mana, current power and target HP as colour-curve blocks.
@@ -155,6 +158,37 @@ eat and drink if low, and repeat. All keys, thresholds and timeouts are under
 If the strip reports no form (form unavailable), start in caster form: the
 loop then assumes the form it last pressed for. The HUD shows the loop's state and the reason for each key. Spec:
 `openspec/changes/add-combat-loop/`.
+
+## Navigation
+
+With `nav.enabled: true` (needs `bridge.enabled: true`) the bot walks to a
+point (`nav.goto: [map id, x, y]`, x and y as `/qcb` shows them divided by
+100) or along a recorded route (`nav.route: <name>`). Positions come only from
+the bridge strip; nothing is read from the server or the game files.
+
+- **Routes**: `python tools/record_route.py --name <name> [--loop]`, walk the
+  path, stop with F12 or Ctrl+C. A waypoint every 10 yd goes to
+  `data/routes/<name>.json`. A looped route is a grind path: with
+  `combat.enabled: true` the combat loop Tabs for targets along it. A one-way
+  route or a point is travel: the bot only fights back, and looks for targets
+  again once it has arrived.
+- **Map size**: the first time the bot navigates on a map it measures the map
+  with two straight 3-second runs at 7 yd/s, then caches it in
+  `data/map_scale.json`. Do this in caster or bear form, not slowed or
+  mounted; `python tools/map_scale.py forget <map id>` makes it measure again.
+- **Facing**: from the bridge when the client gives it; otherwise the bot walks
+  forward for a second to learn which way it faces.
+- **Stuck**: less than 1 yd in 2 s with forward held tries jump, strafe left
+  and right (set `combat.movement.strafe_left` / `strafe_right` to your keys;
+  off by default because Q and E are spells), then back off and turn. After 5
+  tries it stops.
+- **Combat**: navigation only moves you while the combat loop is looking for a
+  target and you are out of combat. It releases forward before combat acts and
+  resumes at the nearest of the next 5 waypoints afterwards.
+
+Movement keys are `combat.movement` (`w`, `a`, `d`, `s`, `space`). The bridge
+addon must be reinstalled for navigation (record version 4 sends the map id).
+Spec: `openspec/changes/add-navigation/`.
 
 ## Spec-driven workflow
 

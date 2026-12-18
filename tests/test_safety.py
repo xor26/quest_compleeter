@@ -286,6 +286,36 @@ def test_held_key_is_not_pressed_twice() -> None:
     controller.close()
 
 
+def test_movement_hold_extends_a_held_key() -> None:
+    backend = FakeBackend()
+    safety = live_safety(max_actions_per_min=1)
+    safety.toggle_pause()
+    controller = make_controller(safety, backend)
+    started = time.monotonic()
+    assert controller.perform(Action(key="w", hold_ms=100, move=True))
+    time.sleep(0.06)
+    assert controller.perform(Action(key="w", hold_ms=150, move=True))  # extend, no key event
+    assert backend.events.count(("down", "w")) == 1
+    assert not safety.stop_requested  # the extension is not a second action
+    assert wait_until(lambda: backend.down_keys() == set())
+    assert time.monotonic() - started >= 0.18  # released after the extension, not the first hold
+    controller.close()
+
+
+def test_zero_movement_hold_releases_at_once() -> None:
+    backend = FakeBackend()
+    safety = live_safety()
+    safety.toggle_pause()
+    controller = make_controller(safety, backend)
+    controller.perform(Action(key="w", hold_ms=10_000, move=True))
+    assert controller.perform(Action(key="w", hold_ms=0, move=True))
+    assert wait_until(lambda: backend.down_keys() == set())
+    # A 0 ms hold of a key that is not down sends nothing.
+    assert not controller.perform(Action(key="s", hold_ms=0, move=True))
+    assert ("down", "s") not in backend.events
+    controller.close()
+
+
 # -- hotkeys -----------------------------------------------------------------
 
 

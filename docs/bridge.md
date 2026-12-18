@@ -13,7 +13,7 @@ The bridge supports one client: the modern 12.x client on the operator's own
 private server (not Blizzard's official servers). On 12.x, health and power
 are *secret values*: addon code may not compute with them. The addon paints
 them through the client's colour curves instead, as four "vitals" blocks after
-the record (record version 3, 27 blocks, 108 px).
+the record (record version 4, 27 blocks, 108 px).
 
 Related files:
 
@@ -52,7 +52,7 @@ Edit `configs/settings.yaml`:
 wow:
   interface: 120001                          # the client's Interface number (see below)
   addons_dir: "<client folder>/Interface/AddOns"
-  locale: enUS                               # client language (zone name table)
+  locale: enUS                               # client language
 
 bridge:
   enabled: true
@@ -85,7 +85,7 @@ Notes per field:
   the monitor's top-left, the strip is outside `search`.
 
 Every config change that the addon needs (spells, gcd/range, block size,
-offset, zones, curve full scale) requires **re-running the installer and
+offset, curve full scale) requires **re-running the installer and
 `/reload`** in game. `search`, `offline_after_frames` and `stale_s` are
 bot-side only.
 
@@ -96,7 +96,7 @@ python tools/install_addon.py --addons-dir "<client folder>\Interface\AddOns" --
 ```
 
 Without `--addons-dir` / `--interface` it uses `wow.addons_dir` /
-`wow.interface`. Options: `--config <settings.yaml>`, `--zones <name→id JSON>`,
+`wow.interface`. Options: `--config <settings.yaml>`,
 `--selftest` (start with the test pattern on).
 
 What it does:
@@ -108,8 +108,6 @@ What it does:
    order `Config.lua, Encoder.lua, Readers.lua, Vitals.lua, Bridge.lua`.
 4. Writes `Config.lua` (`QCB_Config = {...}`) from the `bridge` settings.
    Don't edit it by hand: it is overwritten on every install.
-5. Zone table: reads `data/questdb/zones_<locale>.json` if present. Nothing
-   writes that file yet, so for now it prints a note and zone id is always 0.
 
 ## 4. Verify in game
 
@@ -133,10 +131,11 @@ What it does:
    and the four vitals blocks read 0, 20, 60 and 100 %. If it reads
    `SELFTEST BAD`, colours are off: check gamma, filters and HDR.
 7. `/qcb selftest` again to go back to live data. The HUD shows, for example:
-   `hp 100%  bear  mana 87.1%  rage 12.2%  tgt 45.1%  xy 42.1,63.0 z0  COMBAT`
+   `hp 100%  bear  mana 87.1%  rage 12.2%  tgt 45.1%  xy 42.1,63.0 m1429  COMBAT`
 8. Compare with the game UI: HP/mana/rage/energy while taking damage, casting
    and shifting forms, target HP, a spell's cooldown, out-of-range vs in-range,
-   and map coordinates (open the world map: `xy` is the map position × 100).
+   and map coordinates (open the world map: `xy` is the map position × 100;
+   `m` is the map id, which changes when you walk into a city or a cave).
 
 The live acceptance checks are tasks 5.1-5.4 of `modern-only-bridge`.
 Record results in that change's `design.md`.
@@ -176,8 +175,8 @@ state = GameState(..., player=reading.player)
 | `in_range` | bool | record (`C_Spell.IsSpellInRange` with `range_spell`) |
 | `gcd_s` | seconds | with `gcd_spell` |
 | `spells[i].cooldown_s`, `spells[i].usable` | seconds, bool | `C_Spell`, when not secret |
-| `map_x`, `map_y` | 0..1 zone map | `C_Map` |
-| `zone_id` | zone id, 0 = unknown | 0 until a zone table exists |
+| `map_x`, `map_y` | 0..1 on the map `map_id` | `C_Map.GetPlayerMapPosition` |
+| `map_id` | `uiMapID` the position is relative to | `C_Map.GetBestMapForUnit`; unset with the position |
 | `facing` | radians 0..2π | `GetPlayerFacing`, when not secret |
 | `ui_error`, `ui_error_seq` | last error name, sequence | `UI_ERROR_MESSAGE` |
 | `free_bag_slots` | int | `C_Container` |
@@ -213,14 +212,13 @@ Rules for consumers:
 | `bridge: disabled` | `bridge.enabled: false` | enable it |
 | `BRIDGE OFFLINE: MISSING` | strip not in the search area | game not visible or minimised; `capture.region` doesn't start at the window's top-left; `offset` outside `search`; addon not loaded (`/qcb` unknown) |
 | `BAD CHECKSUM` / `SELFTEST BAD` | colours altered | default gamma/brightness/contrast, no ReShade/HDR/night light, no overlay over the corner; avoid heavy `capture.downscale` |
-| `BAD HEADER (record version 1/2, reinstall the addon)` | an addon from before record version 3 is installed | reinstall, `/reload` |
+| `BAD HEADER (record version 1/2/3, reinstall the addon)` | an addon from before record version 4 is installed | reinstall, `/reload` |
 | `ADDON ERROR (lua error)` | Lua error in the update | the message is printed once in chat; fix and `/reload` |
 | `ADDON ERROR (not a 12.x client)` | installed into another game client (chat also prints `needs a 12.x client …` at login) | install into the 12.x client's AddOns folder |
 | `ADDON ERROR (no config)` | `Config.lua` missing | reinstall with the installer, don't copy the source folder |
 | `STALE` | strip visible but counter frozen > `stale_s` | game paused/hidden, loading screen, or the addon stopped updating (`/qcb`) |
 | `hp ?` / `mana ?` while the rest decodes | that vitals block failed its check, or the client call failed | `/qcb` shows `vitals error: …`; check colours; check `curve_full_scale` |
 | spell cooldown always 0 / `None` | name doesn't match the spellbook, or the value is secret | exact name, client language, then reinstall and `/reload` |
-| `z0` | no zone table yet | expected until a zone table exists |
 | strip not exactly 4 px squares | UI scale | the addon cancels UI scale using `GetPhysicalScreenSize()` and re-applies on `UI_SCALE_CHANGED` / `DISPLAY_SIZE_CHANGED`. The decoder also tolerates scaled strips. |
 
 Record blocks need every channel within ±1 of the painted value. 64 levels per

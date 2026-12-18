@@ -25,7 +25,7 @@ The bot must not read anything from the server. Quest knowledge comes from a **c
 ## Impact
 
 - **New**: `tools/import_questdb.py` (with `QuestSource` and an adapter for the chosen source), `data/questdb/`, `src/wowbot/quests/` (data model, planner), addon quest-log record and dialogue helper, config `quests.plan`, `quests.reward_rule`, `quests.source`, `wow.locale`.
-- **Bridge**: the zone key becomes the database zone id, resolved in the addon from the zone name (`GetRealZoneText()`) through a name → id table the install tool writes from the imported database for the client's locale.
+- **Zones**: the bridge reports the `uiMapID` its position is relative to (record v4, `add-navigation`). The importer writes a `uiMapID` → database zone table (`data/questdb/maps.json`), used in Python; the addon needs no zone name table.
 - **Licence**: the chosen source's copyright and licence notice are kept next to the imported data in `data/questdb/`.
 - **Depends on**: `add-addon-state-bridge`, `add-combat-loop`, `add-navigation`, `add-safety-controls`.
 - **Out of scope**: reading the server database or any server-side data, scraping websites, escort quests, vehicle quests, dungeon/group quests, quests with scripted events. These are skipped and logged by the planner.

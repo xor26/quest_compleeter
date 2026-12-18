@@ -8,16 +8,11 @@ Usage:
 Copies the addon files and writes the ``.toc`` (Interface from ``--interface``
 or ``wow.interface``) and ``Config.lua`` from the ``bridge`` and ``wow``
 sections of the settings.
-
-Zone ids: if ``data/questdb/zones_<locale>.json`` exists, its name -> id table
-goes into ``Config.lua``; otherwise the addon reports zone id 0 (unknown).
-``--zones`` overrides the path.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import sys
 from pathlib import Path
@@ -55,7 +50,7 @@ def lua_value(value) -> str:
     raise TypeError(f"cannot write {type(value).__name__} to Lua")
 
 
-def config_lua(bridge: BridgeConfig, zones: dict[str, int] | None, selftest: bool) -> str:
+def config_lua(bridge: BridgeConfig, selftest: bool) -> str:
     range_spell = bridge.range_spell
     if range_spell is None and bridge.spells:
         range_spell = bridge.spells[0]
@@ -67,7 +62,6 @@ def config_lua(bridge: BridgeConfig, zones: dict[str, int] | None, selftest: boo
         "offset_x": bridge.offset[0],
         "offset_y": bridge.offset[1],
         "selftest": selftest,
-        "zones": zones,
         "curve_full_scale": bridge.curve_full_scale,
     }
     lines = ["-- Written by tools/install_addon.py; edit configs/settings.yaml instead.", ""]
@@ -84,24 +78,16 @@ def toc(interface: int) -> str:
         f"## Interface: {interface}",
         "## Title: QuestCompleeterBridge",
         "## Notes: State strip for the QuestCompleeter bot",
-        "## Version: 3",
+        "## Version: 4",
         "",
     ]
     return "\n".join(header + LOAD_ORDER) + "\n"
-
-
-def load_zones(path: Path | None) -> dict[str, int] | None:
-    if path is None or not path.exists():
-        return None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return {str(k): int(v) for k, v in data.items()}
 
 
 def install(
     addons_dir: Path,
     bridge: BridgeConfig,
     interface: int | None,
-    zones: dict[str, int] | None = None,
     selftest: bool = False,
 ) -> Path:
     """Assemble the addon into ``addons_dir``; returns its folder."""
@@ -116,7 +102,7 @@ def install(
     for name in LUA_FILES:
         shutil.copy2(SOURCE / name, target / name)
     (target / f"{ADDON}.toc").write_text(toc(interface), encoding="utf-8")
-    (target / "Config.lua").write_text(config_lua(bridge, zones, selftest), encoding="utf-8")
+    (target / "Config.lua").write_text(config_lua(bridge, selftest), encoding="utf-8")
     return target
 
 
@@ -125,7 +111,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--addons-dir", type=Path, help="default: wow.addons_dir")
     parser.add_argument("--interface", type=int, help="default: wow.interface")
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "settings.yaml")
-    parser.add_argument("--zones", type=Path, help="zone name -> id JSON")
     parser.add_argument("--selftest", action="store_true", help="paint the test pattern")
     args = parser.parse_args(argv)
 
@@ -135,16 +120,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     if addons_dir is None:
         parser.error("no AddOns directory: pass --addons-dir or set wow.addons_dir")
-    zones_path = args.zones or (ROOT / "data" / "questdb" / f"zones_{settings.wow.locale}.json")
-    zones = load_zones(zones_path)
-    if zones is None:
-        print(f"note: no zone table at {zones_path}; the addon reports zone id 0")
     try:
         target = install(
             addons_dir,
             settings.bridge,
             args.interface or settings.wow.interface,
-            zones,
             args.selftest,
         )
     except (FileNotFoundError, ValueError) as exc:

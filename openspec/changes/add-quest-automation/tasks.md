@@ -5,7 +5,7 @@
 - [ ] 1.1 `QuestSource` interface and the chosen source's adapter in `tools/import_questdb.py` (quests, units, objects, items, zones, locale names), offline; write `data/questdb/`; copy the source's licence notice next to the data. Tests on a small fixture in the source's format.
 - [ ] 1.2 `quests/model.py`: quest, objective, spawn types; level/race/class/prerequisite limits; classify unsupported quests.
 - [ ] 1.3 Choose the quest data source for the operator's 12.x server (licence and data checked); write the decision into `design.md`. Do this before 1.1.
-- [ ] 1.4 Zone name → database zone id table per locale (`data/questdb/zones_<locale>.json`), written into the addon by `tools/install_addon.py`; bridge sends the database zone id.
+- [ ] 1.4 `uiMapID` → database zone table (`data/questdb/maps.json`) for the bridge's map id (record v4, `add-navigation`); quest coordinates converted to the player's map where the maps differ.
 
 ## 2. Client side
 

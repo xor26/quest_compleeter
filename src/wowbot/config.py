@@ -139,6 +139,12 @@ class MovementConfig(BaseModel):
     turn_step_ms: int = Field(default=250, gt=0)  # ~45 degrees at WoW's ~180 deg/s
     forward_step_ms: int = Field(default=500, gt=0)
     default_turn: Literal["left", "right"] = "left"  # when no hostile plate is on screen
+    # Navigation also uses these (stuck recovery); strafe keys default to off
+    # because Q and E are spells in the default combat keys.
+    jump: str | None = "space"
+    back: str | None = "s"
+    strafe_left: str | None = None
+    strafe_right: str | None = None
 
 
 class CombatConfig(BaseModel):
@@ -161,6 +167,50 @@ class CombatConfig(BaseModel):
     loot: LootConfig = Field(default_factory=LootConfig)
     rest: RestConfig = Field(default_factory=RestConfig)
     movement: MovementConfig = Field(default_factory=MovementConfig)
+
+
+class NavCalibrationConfig(BaseModel):
+    hold_s: float = Field(default=3.0, gt=0)  # forward hold of one calibration move
+    min_move_yd: float = Field(default=8.0, gt=0)  # less than this counts as blocked
+    attempts: int = Field(default=3, ge=1)
+    turn_ms: int = Field(default=500, gt=0)  # turn between attempts (~90 degrees)
+
+
+class StuckConfig(BaseModel):
+    window_s: float = Field(default=2.0, gt=0)
+    min_move_yd: float = Field(default=1.0, gt=0)
+    attempts: int = Field(default=5, ge=1)  # recovery steps without progress before giving up
+    step_ms: int = Field(default=700, gt=0)  # strafe / back hold
+
+
+class NavConfig(BaseModel):
+    """Travel to a point or along a recorded route (openspec change add-navigation).
+
+    Keys come from ``combat.movement``.
+    """
+
+    enabled: bool = False
+    route: str | None = None  # name of data/routes/<name>.json
+    goto: tuple[int, float, float] | None = None  # [map id, x, y], x and y 0..1 as /qcb shows / 100
+    routes_dir: str = "data/routes"
+    scale_file: str = "data/map_scale.json"
+    run_speed: float = Field(default=7.0, gt=0)  # yd/s, caster and bear form
+    turn_rate_deg: float = Field(default=180.0, gt=0)  # keyboard turn speed, deg/s
+    map_aspect: float = Field(default=1.5, gt=0)  # map width / height in yards when unmeasured
+    default_map_yd: float = Field(default=1500.0, gt=0)  # map width guess before calibration
+    arrival_yd: float = Field(default=3.0, gt=0)  # the point / last waypoint
+    waypoint_yd: float = Field(default=5.0, gt=0)  # intermediate waypoints
+    forward_hold_ms: int = Field(default=1000, gt=0)
+    facing_probe_ms: int = Field(default=1000, gt=0)
+    resume_lookahead: int = Field(default=5, ge=1)
+    calibration: NavCalibrationConfig = Field(default_factory=NavCalibrationConfig)
+    stuck: StuckConfig = Field(default_factory=StuckConfig)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> NavConfig:
+        if self.route is not None and self.goto is not None:
+            raise ValueError("nav.route and nav.goto are exclusive: set one")
+        return self
 
 
 class SafetyConfig(BaseModel):
@@ -200,7 +250,7 @@ class WowConfig(BaseModel):
     interface: int | None = Field(default=None, gt=0)
     # Interface/AddOns of the client; used by tools/install_addon.py.
     addons_dir: str | None = None
-    # Client locale; zone names in the bridge's zone table are in this language.
+    # Client language (names in offline data such as a quest database).
     locale: str = "enUS"
 
 
@@ -254,11 +304,14 @@ class Settings(BaseModel):
     wow: WowConfig = Field(default_factory=WowConfig)
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
     combat: CombatConfig = Field(default_factory=CombatConfig)
+    nav: NavConfig = Field(default_factory=NavConfig)
 
     @model_validator(mode="after")
     def _combat_needs_bridge(self) -> Settings:
         if self.combat.enabled and not self.bridge.enabled:
             raise ValueError("combat.enabled needs bridge.enabled: the loop reads the game state from the bridge")
+        if self.nav.enabled and not self.bridge.enabled:
+            raise ValueError("nav.enabled needs bridge.enabled: position comes from the bridge")
         return self
 
 

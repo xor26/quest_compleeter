@@ -74,6 +74,9 @@ class CombatBrain:
         self._rest_eat = False
         self._rest_drink = False
         self._rest_step = 0
+        # False while navigation travels (one-way route or a point): Tab only
+        # when something attacks us, never to pick a fight on the way.
+        self.seek_targets = True
 
     @property
     def ready_at(self) -> float:
@@ -196,6 +199,8 @@ class CombatBrain:
             return None
         if p.target is not None:
             return self._press(self.cfg.keys.clear_target, "clear invalid target", now)
+        if not self.seek_targets and not p.in_combat:
+            return None
         if self.cfg.tab_needs_plate and not any(t.reaction == "hostile" for t in gs.targets):
             return None
         return self._press(self.control.keybinds.target, "find target", now)

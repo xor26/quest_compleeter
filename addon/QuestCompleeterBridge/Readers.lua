@@ -196,19 +196,8 @@ function Read.Position()
     if Secret(x) or Secret(y) or not x or not y or (x == 0 and y == 0) then
         return nil
     end
-    return x, y
-end
-
-function Read.Zone()
-    local zones = Config().zones
-    if not zones then
-        return nil
-    end
-    local name = GetRealZoneText and GetRealZoneText()
-    if Secret(name) or not name or name == "" then
-        return 0
-    end
-    return zones[name] or 0
+    -- x and y are relative to this map (a zone, a city, a cave): send its id too.
+    return x, y, map
 end
 
 function Read.Facing()
