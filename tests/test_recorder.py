@@ -35,7 +35,7 @@ MOB = TargetState(
 
 def player(**kw) -> PlayerState:
     base = PlayerState(
-        client="modern", counter=0, hp_pct=100.0, level=10, in_combat=False, dead=False,
+        counter=0, hp_pct=100.0, level=10, in_combat=False, dead=False,
         ghost=False, power_pct=100, power_type="mana", casting=False, channeling=False,
         target=None, target_available=True, in_range=None, gcd_s=None,
         spells=(SpellState(name="Maul", cooldown_s=0.0, usable=True),),
@@ -95,7 +95,7 @@ def test_session_folder_and_records(tmp_path: Path) -> None:
     summary = rec.close()
 
     info = json.loads((tmp_path / "s" / "session.json").read_text())
-    assert info["seed"] == 7 and info["client"] == "wotlk" and info["scale"] == 0.5
+    assert info["seed"] == 7 and "client" not in info and info["scale"] == 0.5
     assert info["settings"]["telemetry"]["frame_hz"] == 2.0
     first, second = lines(rec)
     assert first["frame"] == "frames/000000.jpg" and (rec.dir / first["frame"]).exists()
@@ -104,6 +104,8 @@ def test_session_folder_and_records(tmp_path: Path) -> None:
     assert first["targets"][0]["name"] == "Boar" and first["targets"][0]["bbox"] == [10, 10, 50, 12]
     assert first["stages"] == {"infer": 12.346}
     assert player_from_dict(first["bridge"]["player"]) == p
+    # Sessions recorded before the modern-only bridge carry a "client" key.
+    assert player_from_dict({**first["bridge"]["player"], "client": "modern"}) == p
     # Bridge offline: status kept, no player; no frame (0.1 s after the last, no action).
     assert second["bridge"] == {"status": "missing", "detail": "", "online": False, "player": None}
     assert second["frame"] is None and second["action"] is None

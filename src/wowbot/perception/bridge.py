@@ -1,11 +1,11 @@
 """Decode the QuestCompleeterBridge addon strip into a typed player state.
 
-The format is specified in ``addon/README.md``. In short: a row of square
-blocks at the top-left of the screen; each block's R, G, B carry three 6-bit
-sextets; blocks 0-1 are magic, then a 10-sextet header, a 59-sextet payload
-and a per-channel checksum block. Record v2 (the modern 12.x client) has a
-62-sextet payload and is followed by four curve-painted vitals blocks whose
-channels are 8-bit values, not sextets.
+The format is specified in ``addon/README.md`` (record version 3, painted by
+the modern 12.x client). In short: a row of square blocks at the top-left of
+the screen; each block's R, G, B carry three 6-bit sextets; blocks 0-1 are
+magic, then a 6-sextet header, a 54-sextet payload and a per-channel checksum
+block, followed by four curve-painted vitals blocks whose channels are 8-bit
+values, not sextets.
 
 ``decode_strip`` is a pure function of one frame. ``BridgeReader`` adds what
 needs memory across frames: the cached strip position, the offline counter
@@ -24,29 +24,21 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-RECORD_VERSION = 1
-HEADER_LEN = 10
-PAYLOAD_LEN = 59
-BODY_BLOCKS = (HEADER_LEN + PAYLOAD_LEN) // 3  # 23
-BLOCKS = 2 + BODY_BLOCKS + 1  # 26
-MAX_SPELLS = 8
-
-# Record v2 (modern client): longer payload, then the vitals blocks.
-RECORD_VERSION_V2 = 2
-PAYLOAD_LEN_V2 = 62
-BODY_BLOCKS_V2 = (HEADER_LEN + PAYLOAD_LEN_V2) // 3  # 24
-RECORD_BLOCKS_V2 = 2 + BODY_BLOCKS_V2 + 1  # 27
+RECORD_VERSION = 3
+HEADER_LEN = 6
+PAYLOAD_LEN = 54
+BODY_BLOCKS = (HEADER_LEN + PAYLOAD_LEN) // 3  # 20
+RECORD_BLOCKS = 2 + BODY_BLOCKS + 1  # 23: magic, magic, body, checksum
 VITALS = 4  # player HP, player mana, player current power, target HP
-BLOCKS_V2 = RECORD_BLOCKS_V2 + VITALS  # 31
+BLOCKS = RECORD_BLOCKS + VITALS  # 27
+MAX_SPELLS = 8
+COUNTER_MOD = 4096
 VITAL_MARKERS = (48, 112, 176, 240)  # B channel of slots 0..3
 VITAL_TOL = 4  # |R + G - 255| and |B - marker| limits, 8-bit units
 VITALS_SELFTEST = (0.0, 20.0, 60.0, 100.0)
-PAYLOAD_LENS = {RECORD_VERSION: PAYLOAD_LEN, RECORD_VERSION_V2: PAYLOAD_LEN_V2}
 
-CLIENT_IDS = {1: "vanilla", 2: "tbc", 3: "wotlk", 4: "modern"}
-CLIENT_NUMBERS = {name: number for number, name in CLIENT_IDS.items()}
 RECORD_STATE = 1
-RECORD_SELFTEST = 62
+RECORD_SELFTEST = 2  # not 62: block 2 = (3, 62, 0) would look like magic block 1
 
 MAGIC0 = (63, 0, 63)
 MAGIC1 = (0, 63, 0)
@@ -55,9 +47,9 @@ MAGIC1_ERROR = (63, 63, 0)
 # Availability mask bits.
 AV_POWER, AV_CASTING, AV_TARGET, AV_GCD = 1, 2, 4, 8
 AV_SPELL_CD, AV_SPELL_USABLE, AV_RANGE, AV_POSITION = 16, 32, 64, 128
-AV_ZONE, AV_FACING, AV_UI_ERROR, AV_BAGS = 256, 512, 1024, 2048
+AV_ZONE, AV_FACING, AV_BAGS, AV_FORM = 256, 512, 1024, 2048
 
-ADDON_ERRORS = {1: "lua error", 2: "wrong client", 3: "no config"}
+ADDON_ERRORS = {1: "lua error", 2: "not a 12.x client", 3: "no config"}
 UI_ERRORS = {
     1: "not_in_front",
     2: "out_of_range",
@@ -73,7 +65,7 @@ UI_ERRORS = {
 }
 CLASSIFICATIONS = ("normal", "elite", "rareelite", "worldboss", "rare", "trivial")
 POWER_TYPES = {0: "mana", 1: "rage", 2: "focus", 3: "energy", 6: "runic_power", 8: "lunar_power"}
-# GetShapeshiftFormID values (record v2); 0 = no form, 62 = another id.
+# GetShapeshiftFormID values; 0 = no form, 63 = an id above 62.
 FORMS = {
     0: "caster",
     1: "cat",
@@ -102,7 +94,7 @@ class TargetState:
     tapped_by_other: bool
     is_player: bool
     reaction: int | None  # UnitReaction 1..8 (1-3 hostile, 4 neutral, 5-8 friendly)
-    hp_pct: float | None  # int on v1; float on modern, None if its vitals block is damaged
+    hp_pct: float | None  # None when its vitals block is black or damaged
     level: int | None  # None = unknown, -1 = "??" (skull)
     classification: str
 
@@ -120,16 +112,15 @@ class SpellState:
 
 @dataclass(slots=True, frozen=True)
 class PlayerState:
-    """One decoded record. ``None`` fields are unavailable on this client."""
+    """One decoded record. ``None`` fields are unavailable right now."""
 
-    client: str
     counter: int
-    hp_pct: float | None  # int on v1; float on modern, None if its vitals block is damaged
+    hp_pct: float | None  # vitals slot 0; None when its block is black or damaged
     level: int
     in_combat: bool
     dead: bool
     ghost: bool
-    power_pct: int | None
+    power_pct: float | None  # vitals slot 2: the power named by power_type
     power_type: str | None
     casting: bool | None
     channeling: bool | None
@@ -145,9 +136,8 @@ class PlayerState:
     ui_error: str | None  # last UI error since login, None = none yet
     ui_error_seq: int
     free_bag_slots: int | None
-    # Mana even while another power is shown (druid forms); v1: when power is mana.
-    mana_pct: float | None = None
-    form: str | None = None  # record v2 only: caster, cat, bear, ... or other
+    mana_pct: float | None  # vitals slot 1: mana even while another power is shown
+    form: str | None  # caster, cat, bear, ... or other
 
 
 @dataclass(slots=True)
@@ -155,8 +145,7 @@ class BridgeReading:
     """What the bridge said on one frame.
 
     status: ``ok`` | ``selftest_ok`` | ``selftest_bad`` | ``missing`` |
-    ``bad_checksum`` | ``bad_header`` | ``addon_error`` | ``wrong_client`` |
-    ``stale`` | ``disabled``.
+    ``bad_checksum`` | ``bad_header`` | ``addon_error`` | ``stale`` | ``disabled``.
     """
 
     status: str
@@ -188,8 +177,8 @@ def checksum(sextets: list[int] | np.ndarray) -> tuple[int, int, int]:
     return tuple(int(s[k::3].sum() % 64) for k in range(3))  # type: ignore[return-value]
 
 
-def selftest_payload(length: int = PAYLOAD_LEN) -> list[int]:
-    return [(7 * j + 5) % 64 for j in range(length)]
+def selftest_payload() -> list[int]:
+    return [(7 * j + 5) % 64 for j in range(PAYLOAD_LEN)]
 
 
 def decode_vital(rgb, slot: int) -> float | None:
@@ -269,28 +258,16 @@ def locate_strip(frame: np.ndarray, search: tuple[int, int] = (400, 120)) -> Str
     return None
 
 
-def sample_pixels(
-    frame: np.ndarray, loc: StripLocation, count: int = BLOCKS_V2
-) -> np.ndarray | None:
-    """RGB bytes at the centres of up to ``count`` blocks, shape (n, 3).
+def sample_pixels(frame: np.ndarray, loc: StripLocation) -> np.ndarray | None:
+    """RGB bytes at the centres of the strip's blocks, shape (BLOCKS, 3).
 
-    Fewer than ``count`` are returned when the frame ends first (a v1 strip
-    needs only 26); None if not even a v1 strip fits.
+    None when the strip does not fit in the frame.
     """
-    xs = np.floor(loc.x0 + (np.arange(count) + 0.5) * loc.pitch).astype(np.int64)
-    xs = xs[xs < frame.shape[1]]
+    xs = np.floor(loc.x0 + (np.arange(BLOCKS) + 0.5) * loc.pitch).astype(np.int64)
     y = math.floor(loc.y)
-    if y < 0 or y >= frame.shape[0] or len(xs) < BLOCKS:
+    if y < 0 or y >= frame.shape[0] or xs[-1] >= frame.shape[1]:
         return None
     return _rgb(frame[y, xs]).astype(np.int64)
-
-
-def sample_blocks(frame: np.ndarray, loc: StripLocation, count: int = BLOCKS) -> np.ndarray | None:
-    """Sextets of ``count`` blocks, shape (count, 3), or None if off-frame."""
-    pixels = sample_pixels(frame, loc, count)
-    if pixels is None or len(pixels) < count:
-        return None
-    return byte_to_sextet(pixels)
 
 
 # -- decoding ----------------------------------------------------------------------
@@ -305,80 +282,62 @@ def decode_pixels(
         return BridgeReading("missing", detail="no magic")
     if tuple(blocks[1]) == MAGIC1_ERROR:
         code = int(blocks[2][0])
-        client = CLIENT_IDS.get(int(blocks[2][1]), "?")
         reason = ADDON_ERRORS.get(code, f"code {code}")
-        return BridgeReading("addon_error", detail=f"{reason} ({client})")
+        return BridgeReading("addon_error", detail=reason)
     if tuple(blocks[1]) != MAGIC1:
         return BridgeReading("missing", detail="no magic")
 
-    v2 = int(blocks[2][0]) == RECORD_VERSION_V2
-    body_blocks = BODY_BLOCKS_V2 if v2 else BODY_BLOCKS
-    if v2 and len(blocks) < BLOCKS_V2:
-        return BridgeReading("missing", detail="strip off frame")
-    body = blocks[2 : 2 + body_blocks].reshape(-1)
-    if tuple(int(v) for v in blocks[2 + body_blocks]) != checksum(body):
+    version = int(blocks[2][0])
+    if version != RECORD_VERSION:
+        # Checked before the checksum: an old addon's strip has another length.
+        return BridgeReading("bad_header", detail=f"record version {version}, reinstall the addon")
+    body = blocks[2 : 2 + BODY_BLOCKS].reshape(-1)
+    if tuple(int(v) for v in blocks[2 + BODY_BLOCKS]) != checksum(body):
         return BridgeReading("bad_checksum")
-    vitals = None
-    if v2:
-        first = RECORD_BLOCKS_V2
-        vitals = [decode_vital(pixels[first + i], i) for i in range(VITALS)]
+    vitals = [decode_vital(pixels[RECORD_BLOCKS + i], i) for i in range(VITALS)]
 
     cur = _Cursor(body)
-    version = cur.take(1)
-    client_no = cur.take(1)
+    cur.take(1)  # version, checked above
     record_type = cur.take(1)
-    counter = cur.take(3)
+    counter = cur.take(2)
     mask = cur.take(2)
-    length = cur.take(2)
-    client = CLIENT_IDS.get(client_no)
-    if PAYLOAD_LENS.get(version) != length or client is None:
-        return BridgeReading(
-            "bad_header", detail=f"version={version} client={client_no} length={length}"
-        )
 
     if record_type == RECORD_SELFTEST:
         payload = [int(v) for v in body[HEADER_LEN:]]
-        ok = payload == selftest_payload(length)
-        if vitals is not None:
-            ok = ok and all(
-                v is not None and abs(v - want) <= 1.0
-                for v, want in zip(vitals, VITALS_SELFTEST, strict=True)
-            )
-        return BridgeReading(
-            "selftest_ok" if ok else "selftest_bad", detail=client, online=ok
+        ok = payload == selftest_payload() and all(
+            v is not None and abs(v - want) <= 1.0
+            for v, want in zip(vitals, VITALS_SELFTEST, strict=True)
         )
+        return BridgeReading("selftest_ok" if ok else "selftest_bad", online=ok)
     if record_type != RECORD_STATE:
         return BridgeReading("bad_header", detail=f"record type {record_type}")
 
     return BridgeReading(
         "ok",
-        player=_decode_state(cur, client, counter, mask, spell_names, vitals),
+        player=_decode_state(cur, counter, mask, spell_names, vitals),
         online=True,
     )
 
 
 def _decode_state(
     cur: _Cursor,
-    client: str,
     counter: int,
     mask: int,
     spell_names: list[str] | None,
-    vitals: list[float | None] | None = None,
+    vitals: list[float | None],
 ) -> PlayerState:
-    """``vitals`` (record v2): HP, mana, current power, target HP in percent."""
+    """``vitals``: player HP, mana, current power and target HP in percent."""
     def has(bit: int) -> bool:
         return bool(mask & bit)
 
-    hp = cur.take(2)
-    power = cur.take(2)
     power_type = cur.take(1)
     level = cur.take(2)
     pflags = cur.take(1)
     tflags = cur.take(1)
     reaction = cur.take(1)
-    t_hp = cur.take(2)
     t_level = cur.take(2)
     t_class = cur.take(1)
+    form_code = cur.take(1)
     gcd = cur.take(2)
     spell_count = cur.take(1)
     cds = [cur.take(3) for _ in range(MAX_SPELLS)]
@@ -390,16 +349,8 @@ def _decode_state(
     ui_error = cur.take(1)
     ui_seq = cur.take(1)
     bags = cur.take(2)
-    form: str | None = None
-    hp_value: float | None = hp
-    power_value: float | None = power
-    t_hp_value: float | None = t_hp
-    mana_value: float | None = power if has(AV_POWER) and power_type == 0 else None
-    if vitals is not None:
-        form_code = cur.take(1)
-        cur.take(2)  # reserved
-        form = None if form_code == 63 else FORMS.get(form_code, "other")
-        hp_value, mana_value, power_value, t_hp_value = vitals
+    hp_value, mana_value, power_value, t_hp_value = vitals
+    form = FORMS.get(form_code, "other") if has(AV_FORM) else None
 
     target = None
     if has(AV_TARGET) and tflags & 1:
@@ -422,7 +373,6 @@ def _decode_state(
         for i in range(min(spell_count, MAX_SPELLS))
     )
     return PlayerState(
-        client=client,
         counter=counter,
         hp_pct=hp_value,
         level=level,
@@ -442,9 +392,7 @@ def _decode_state(
         map_y=map_y / 262143.0 if has(AV_POSITION) else None,
         zone_id=zone if has(AV_ZONE) else None,
         facing=facing / 4095.0 * 2 * math.pi if has(AV_FACING) else None,
-        ui_error=(UI_ERRORS.get(ui_error, "other") if ui_error else None)
-        if has(AV_UI_ERROR)
-        else None,
+        ui_error=UI_ERRORS.get(ui_error, "other") if ui_error else None,
         ui_error_seq=ui_seq,
         free_bag_slots=bags if has(AV_BAGS) else None,
         mana_pct=mana_value,
@@ -459,7 +407,8 @@ def _refine(
 
     The pitch measured from blocks 0-1 is only accurate to about a pixel when
     the strip is scaled, and the error grows along the strip; the checksum
-    picks the pitch that is right for all the record's blocks.
+    picks the pitch that is right for all the record's blocks. A bad header
+    is tried past too: a wrong pitch can misread the version block.
     """
     candidates = sorted(
         (est.pitch + d / 20.0 for d in range(-20, 21)), key=lambda p: abs(p - est.pitch)
@@ -473,7 +422,7 @@ def _refine(
         if pixels is None:
             continue
         reading = decode_pixels(pixels, spell_names)
-        if reading.status not in ("bad_checksum", "missing"):
+        if reading.status not in ("bad_checksum", "missing", "bad_header"):
             return reading, loc
         if first is None:
             first = (reading, loc)
@@ -506,7 +455,7 @@ def decode_strip(
 def encode_body(header: list[int], payload: list[int]) -> list[list[int]]:
     """Blocks (as sextet triples) for a record: magic, body, checksum."""
     body = header + payload
-    if len(header) != HEADER_LEN or len(payload) not in PAYLOAD_LENS.values():
+    if len(header) != HEADER_LEN or len(payload) != PAYLOAD_LEN:
         raise ValueError(f"bad body: header {len(header)}, payload {len(payload)} sextets")
     blocks = [list(MAGIC0), list(MAGIC1)]
     blocks += [body[i : i + 3] for i in range(0, len(body), 3)]
@@ -558,10 +507,8 @@ class BridgeReader:
     The bridge is ``online`` after a valid record and goes offline after
     ``offline_after_frames`` consecutive bad frames, or when the frame counter
     has not changed for ``stale_s`` seconds while new frames keep arriving.
-    A record from a different client than ``client`` is refused.
     """
 
-    client: str
     search: tuple[int, int] = (400, 120)
     spell_names: list[str] = field(default_factory=list)
     offline_after_frames: int = 5
@@ -576,9 +523,8 @@ class BridgeReader:
     last_status: str = field(default="missing", init=False)
 
     @classmethod
-    def from_config(cls, bridge_cfg, client: str) -> BridgeReader:
+    def from_config(cls, bridge_cfg) -> BridgeReader:
         return cls(
-            client=client,
             search=tuple(bridge_cfg.search),
             spell_names=list(bridge_cfg.spells),
             offline_after_frames=bridge_cfg.offline_after_frames,
@@ -591,14 +537,6 @@ class BridgeReader:
             # The strip may have moved (UI scale, resolution): search again once.
             reading, loc = decode_strip(frame, self.search, self.spell_names)
         self._location = loc if reading.status not in ("missing",) else None
-
-        if reading.player is not None and reading.player.client != self.client:
-            reading = BridgeReading(
-                "wrong_client",
-                detail=f"strip from {reading.player.client}, configured {self.client}",
-            )
-            if self.last_status != "wrong_client":
-                log.error("bridge: %s", reading.detail)
 
         if reading.status == "ok" and reading.player is not None:
             counter = reading.player.counter
@@ -615,7 +553,6 @@ class BridgeReader:
             reading.player = None
             self._bad_frames += 1
             if self._bad_frames >= self.offline_after_frames or reading.status in (
-                "wrong_client",
                 "addon_error",
                 "stale",
             ):
@@ -637,7 +574,7 @@ def hud_text(reading: BridgeReading | None) -> str:
         extra = f" ({reading.detail})" if reading.detail else ""
         prefix = "BRIDGE OFFLINE" if not reading.online else "bridge"
         return f"{prefix}: {status}{extra}"
-    parts = [f"bridge {p.client}", f"hp {_pct(p.hp_pct)}"]
+    parts = [f"hp {_pct(p.hp_pct)}"]
     if p.form is not None:
         parts.append(p.form)
     if p.mana_pct is not None and p.power_type != "mana":

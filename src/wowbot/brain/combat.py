@@ -60,7 +60,7 @@ class CombatBrain:
         self._ready_at = 0.0
         self._since = clock()
         self._form_pressed_at: float | None = None
-        # Form we believe we are in when the client reports none (v1 clients).
+        # Form we believe we are in while the strip reports none (form unavailable).
         self._assumed_form = "caster"
         self._heal_started = 0.0
         self._heal_step = 0

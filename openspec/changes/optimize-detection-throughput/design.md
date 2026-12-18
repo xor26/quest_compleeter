@@ -2,7 +2,7 @@
 
 ## Context
 
-Live setup: WoW 3.3.5a client on the operator's own server, 3440×1440 monitor, windowed/borderless, game holding the GPU at ~99 %. YOLO therefore runs on CPU (`device: cpu`, `imgsz: 960`). Loop today, all on one thread except capture and OCR:
+Live setup at the time of this change: WoW client on the operator's own server, 3440×1440 monitor, windowed/borderless, game holding the GPU at ~99 %. YOLO therefore runs on CPU (`device: cpu`, `imgsz: 960`). Loop today, all on one thread except capture and OCR:
 
 ```
 capture thread:  BitBlt 3440x1440 @60 Hz ──► latest slot
@@ -68,4 +68,4 @@ Additive and config-driven. `best.pt` keeps working with no config change; the n
 ## Open Questions
 
 - Operator's CPU model and core count: decides OpenVINO vs ONNX Runtime and the thread defaults (answered by running the benchmark).
-- Does the 3.3.5a client in borderless mode work with DXGI duplication on the operator's setup? (Answered in task 4.3.)
+- Does the game client in borderless mode work with DXGI duplication on the operator's setup? (Answered in task 4.3.)

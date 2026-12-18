@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-17
+# Its game-state delta was folded into modern-only-bridge.
+skip_specs: true

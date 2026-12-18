@@ -2,7 +2,7 @@
 
 ## Context
 
-The operator plays a druid on their own server. The bridge reports, per frame: player HP, mana, power, form (record v2), in-combat, dead/ghost, casting, and the target (hostile, dead, tapped, HP). On v1 clients (1.12.1, 2.4.3, 3.3.5a) `form` is `None`. The brain must never act on a frame with no bridge reading.
+The operator plays a druid on their own server. The bridge reports, per frame: player HP, mana, power, form, in-combat, dead/ghost, casting, and the target (hostile, dead, tapped, HP). `form` is `None` when the client does not report it. The brain must never act on a frame with no bridge reading.
 
 ## Decisions
 

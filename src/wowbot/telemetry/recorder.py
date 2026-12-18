@@ -2,7 +2,7 @@
 
 A session is a folder ``<telemetry.dir>/<YYYYmmdd-HHMMSS>/``:
 
-- ``session.json``: start time, client, saved-frame scale, GCD-pad seed, the settings used.
+- ``session.json``: start time, saved-frame scale, GCD-pad seed, the settings used.
 - ``frames/<tick>.jpg``: downscaled frames, ``telemetry.frame_hz`` per second
   plus every tick with an action.
 - ``decisions.jsonl``: one line per tick (see ``Recorder.record``).
@@ -22,7 +22,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -61,7 +61,9 @@ def player_to_dict(p: PlayerState) -> dict[str, Any]:
 
 
 def player_from_dict(d: dict[str, Any]) -> PlayerState:
-    d = dict(d)
+    # Keys PlayerState no longer has (``client`` in older sessions) are dropped.
+    known = {f.name for f in fields(PlayerState)}
+    d = {k: v for k, v in d.items() if k in known}
     if d.get("target") is not None:
         d["target"] = TargetState(**d["target"])
     d["spells"] = tuple(SpellState(**s) for s in d.get("spells") or ())
@@ -149,7 +151,6 @@ class Recorder:
         (self.dir / "frames").mkdir(parents=True, exist_ok=True)
         info = {
             "started": datetime.now().isoformat(timespec="seconds"),
-            "client": self.settings.wow.client,
             "scale": self.cfg.scale,
             "seed": self.seed,
             "settings": self.settings.model_dump(mode="json"),
