@@ -7,14 +7,15 @@ running. This file lists what an agent needs to know before changing anything.
 
 ## Scope (do not widen)
 
-- Clients: **1.12.1 (`vanilla`), 2.4.3 (`tbc`), 3.3.5a (`wotlk`)**, on the
-  operator's own servers. Blizzard's official servers and current Classic
-  clients are out of scope.
+- Clients: **1.12.1 (`vanilla`), 2.4.3 (`tbc`), 3.3.5a (`wotlk`)**, and a
+  **modern 12.x client (`modern`)** that the operator runs on their own private
+  server. All on the operator's own servers only. Blizzard's official servers
+  (retail, Classic, WoW Forever) are out of scope.
 - No process-memory reads, no packet interception, and **no data from the
   server**. Game state comes from pixels only: the screen, plus the strip our
   own addon paints. Offline data (e.g. the pfQuest quest DB) is fine. Wowhead
   scraping was rejected.
-- Code must work on all three clients. A field a client can't provide is
+- Code must work on all four clients. A field a client can't provide is
   `None` (unavailable), never a fake zero.
 
 ## Where things are

@@ -131,9 +131,13 @@ class PreviewConfig(BaseModel):
 
 
 class WowConfig(BaseModel):
-    # Which client the bot plays: vanilla = 1.12.1, tbc = 2.4.3, wotlk = 3.3.5a.
+    # Which client the bot plays: vanilla = 1.12.1, tbc = 2.4.3, wotlk = 3.3.5a,
+    # modern = a 12.x client on the operator's own private server.
     # The bridge refuses a strip painted by a different client.
-    client: Literal["vanilla", "tbc", "wotlk"] = "wotlk"
+    client: Literal["vanilla", "tbc", "wotlk", "modern"] = "wotlk"
+    # .toc Interface number for the modern client (its build varies by server);
+    # required by tools/install_addon.py --client modern, ignored otherwise.
+    interface: int | None = Field(default=None, gt=0)
     # Interface/AddOns of that client; used by tools/install_addon.py.
     addons_dir: str | None = None
     # Client locale; zone names in the bridge's zone table are in this language.
@@ -161,6 +165,9 @@ class BridgeConfig(BaseModel):
     # strip, or when the frame counter has not changed for stale_s seconds.
     offline_after_frames: int = Field(default=5, gt=0)
     stale_s: float = Field(default=1.0, gt=0)
+    # Modern client: the range of UnitHealthPercent / UnitPowerPercent (100 or
+    # 1); the vitals colour curves span 0..this. /qcb prints the raw value.
+    curve_full_scale: Literal[1, 100] = 100
 
 
 class TelemetryConfig(BaseModel):

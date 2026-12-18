@@ -10,13 +10,19 @@ WoW client ── addon paints strip (30 Hz) ──▶ screen ── capture ─
 ```
 
 Supported clients, on the operator's own servers only (not Blizzard's official
-servers, not current Classic clients):
+servers):
 
 | `wow.client` | Client | Build | Lua | Interface |
 |---|---|---|---|---|
 | `vanilla` | 1.12.1 | 5875 | 5.0 | 11200 |
 | `tbc` | 2.4.3 | 8606 | 5.1 | 20400 |
 | `wotlk` | 3.3.5a | 12340 | 5.1 | 30300 |
+| `modern` | 12.x (private server) | set by the server | 5.1 | `wow.interface` |
+
+On `modern`, health and power are *secret values*: addon code may not compute
+with them. The addon paints them through the client's colour curves instead,
+as four extra "vitals" blocks (record v2, 31 blocks, 124 px). See
+[Modern client](#8-modern-client-12x) below.
 
 Related files:
 
@@ -175,8 +181,11 @@ state = GameState(..., player=reading.player)
 | field | type | vanilla | tbc | wotlk |
 |---|---|---|---|---|
 | `client`, `counter` | str, int (18-bit, wraps) | ✓ | ✓ | ✓ |
-| `hp_pct`, `level`, `in_combat`, `dead`, `ghost` | always present | ✓ | ✓ | ✓ |
-| `power_pct`, `power_type` | int, `mana/rage/focus/energy/runic_power` | ✓ | ✓ | ✓ |
+| `hp_pct` | 0-100 (`float` on modern, 0.4 % steps; `None` if the vitals block is damaged) | ✓ | ✓ | ✓ |
+| `level`, `in_combat`, `dead`, `ghost` | always present | ✓ | ✓ | ✓ |
+| `power_pct`, `power_type` | 0-100, `mana/rage/focus/energy/runic_power/lunar_power` | ✓ | ✓ | ✓ |
+| `mana_pct` | 0-100; on modern also while in cat/bear form | when power is mana | same | same |
+| `form` | `caster/cat/bear/travel/aquatic/flight/moonkin/treant/other` | `None` | `None` | `None` |
 | `casting`, `channeling` | bool | ✓ from `SPELLCAST_*` events | ✓ | ✓ |
 | `target` | `TargetState` or `None` = no target | ✓ | ✓ | ✓ |
 | `in_range` | bool | only with `range_action_slot` | ✓ | ✓ |
@@ -188,6 +197,8 @@ state = GameState(..., player=reading.player)
 | `facing` | radians 0..2π | `None` | `None` | ✓ |
 | `ui_error`, `ui_error_seq` | last error name, sequence | ✓ | ✓ | ✓ |
 | `free_bag_slots` | int | ✓ | ✓ | ✓ |
+
+The `modern` column is in section 8.
 
 `TargetState`: `hp_pct`, `level` (`None` unknown, `-1` = `??`),
 `reaction` (1-3 hostile, 4 neutral, 5-8 friendly; `.hostile`), `dead`,
@@ -205,7 +216,9 @@ Rules for consumers:
   values.
 - Check a field for `None` before using it. Code paths must work on all three
   clients (for example, estimate facing from movement when `facing is None`).
-- Cooldowns and GCD are in 0.1 s steps; HP/power are whole percent.
+- Cooldowns and GCD are in 0.1 s steps; HP/power are whole percent on the
+  old clients and 0.4 % steps on `modern`. `hp_pct` and the target's `hp_pct`
+  can be `None` on `modern`.
 
 ## 6. Troubleshooting
 
@@ -236,7 +249,8 @@ dropped rather than misread.
   changes.
 - Lua must stay in the Lua 5.0/5.1 common subset: no `#`, no `%` (use
   `QCB.imod`), no `...`/`select`, no `string.gmatch`, no `bit.*`, no
-  `SetColorTexture`, no `C_*`. Handlers must work with explicit args (5.1) and
+  `SetColorTexture`, no `C_*` (those two are allowed only in
+  `compat/modern.lua`). Handlers must work with explicit args (5.1) and
   with the globals `event`/`arg1` (1.12). Use `QCB.Compat.OnEvent/OnUpdate`.
 - Put client-specific API in `compat/<client>.lua`. Shared readers use feature
   detection (`if UnitPower then ... end`).
@@ -246,3 +260,47 @@ dropped rather than misread.
   `.lua` file for the forbidden constructs. There is no Lua 5.0 interpreter in
   the tests, so 1.12.1-only syntax problems are caught by the lint only.
 - Then: `ruff check .`, and test in the real client(s) you touched.
+
+## 8. Modern client (12.x)
+
+Only for the operator's own private server running a 12.x client.
+
+Install:
+
+```powershell
+# settings.yaml: wow.client: modern, wow.interface: <the client's Interface number>
+python tools/install_addon.py --client modern --addons-dir "<client>\Interface\AddOns"
+```
+
+The Interface number is the one the client reports (`/dump select(4, GetBuildInfo())`).
+The addon also checks that the client's version starts with `12.`.
+
+What differs from the old clients:
+
+- **HP, mana, current power and target HP** come from four vitals blocks
+  painted by `UnitHealthPercent` / `UnitPowerPercent` with colour curves
+  (format: `addon/README.md`, Record v2). The addon never reads the numbers.
+- **Druid**: `power_type` and `power_pct` follow the form (energy in cat form,
+  rage in bear form, mana otherwise); `mana_pct` is read separately and should
+  stay valid in forms (to be confirmed in game; if not, see the change's
+  design decision 8). `form` names the current form.
+- **Other fields** are read only when the client does not return them as secret
+  values; a secret field is reported unavailable (`None`) instead.
+- **Curve full scale**: `bridge.curve_full_scale` must match the range the
+  client's percent functions return (100 or 1). `/qcb` prints the player's raw
+  `UnitHealthPercent` out of combat: `100` at full health means 100.
+
+| field | modern |
+|---|---|
+| `hp_pct`, `mana_pct`, `power_pct`, target `hp_pct` | ✓ vitals blocks (`None` when a block is damaged) |
+| `power_type`, `form` | ✓ |
+| `level`, `in_combat`, `dead`, `ghost` | ✓ (`level` 0, flags false if secret) |
+| `casting`, `channeling`, `target` fields, `gcd_s`, `spells`, `in_range`, `map_x/y`, `facing` | ✓ when not secret, else `None` |
+| `zone_id`, `ui_error`, `free_bag_slots` | ✓ |
+
+Self-test on `modern` also checks the vitals: the HUD shows `SELFTEST OK`
+only if the four curve blocks read 0, 20, 60 and 100 %.
+
+Status (2026-12-18): implemented and tested offline against a fake 12.x API;
+**not yet verified in the real client** (change `add-modern-client-vitals`,
+tasks 4.x).

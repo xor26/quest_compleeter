@@ -8,8 +8,11 @@ local imod = QCB.imod
 
 local INTERVAL = 1 / 30
 local MAX_SPELLS = 8
-local BODY_BLOCKS = (QCB.HEADER_LEN + QCB.PAYLOAD_LEN) / 3 -- 23
-QCB.BLOCKS = 2 + BODY_BLOCKS + 1 -- magic, magic, body, checksum
+-- Record v1: 23 body blocks; v2 (modern): 24. A compat file may set
+-- QCB.PAYLOAD_LEN / QCB.RECORD_VERSION / QCB.VITALS before this file loads.
+local BODY_BLOCKS = (QCB.HEADER_LEN + QCB.PAYLOAD_LEN) / 3
+QCB.RECORD_BLOCKS = 2 + BODY_BLOCKS + 1 -- magic, magic, body, checksum
+QCB.BLOCKS = QCB.RECORD_BLOCKS + (QCB.VITALS or 0) -- then curve-painted vitals
 
 -- Availability mask bits.
 local AV_POWER, AV_CASTING, AV_TARGET, AV_GCD = 1, 2, 4, 8
@@ -38,8 +41,15 @@ end
 
 -- -- painting ---------------------------------------------------------------------
 
+-- Overridable: 12.x paints colours with SetColorTexture.
+if not QCB.PaintBlock then
+    function QCB.PaintBlock(texture, r, g, b)
+        texture:SetTexture(r, g, b, 1)
+    end
+end
+
 local function Paint(i, a, b, c)
-    textures[i]:SetTexture(a / 63, b / 63, c / 63, 1)
+    QCB.PaintBlock(textures[i], a / 63, b / 63, c / 63)
 end
 
 local function PaintError(code)
@@ -63,7 +73,19 @@ local function PaintRecord(buf)
         Paint(block + 2, buf.s[j + 1], buf.s[j + 2], buf.s[j + 3])
         block = block + 1
     end
-    Paint(QCB.BLOCKS, c1, c2, c3)
+    Paint(QCB.RECORD_BLOCKS, c1, c2, c3)
+end
+
+-- Shapeshift form sextet (record v2): nil -> 63 unavailable, 0 = no form,
+-- 1..61 = the form id, 62 = any other id.
+local function FormCode(id)
+    if id == nil then
+        return 63
+    end
+    if id >= 0 and id <= 61 then
+        return id
+    end
+    return 62
 end
 
 -- -- record ---------------------------------------------------------------------
@@ -187,6 +209,11 @@ local function BuildState()
         mask = mask + AV_BAGS
     end
     QCB.Put(p, bags or 0, 2)
+
+    if QCB.RECORD_VERSION >= 2 then
+        QCB.Put(p, FormCode(Read.Form()), 1)
+        QCB.Put(p, 0, 2)
+    end
     return p, mask
 end
 
@@ -219,6 +246,9 @@ local function Render()
         Concat(buf, payload)
     end
     PaintRecord(buf)
+    if QCB.PaintVitals then
+        QCB.PaintVitals(textures, QCB.RECORD_BLOCKS, selftest)
+    end
 end
 
 -- -- frame and scale ------------------------------------------------------------
@@ -226,6 +256,12 @@ end
 -- One UI unit per screen pixel: a frame's pixel size is
 -- units * effectiveScale * (screenHeight / 768).
 local function ScreenHeight()
+    if QCB.ScreenHeight then
+        local h = QCB.ScreenHeight()
+        if h then
+            return h
+        end
+    end
     local res = GetCVar and GetCVar("gxResolution")
     if res then
         local _, _, _, h = string.find(res, "(%d+)x(%d+)")
@@ -354,7 +390,7 @@ SlashCmdList["QCB"] = function(msg)
     end
     local state, n = QCB.Status()
     Print((QCB.CLIENT_NAME or "?") .. " " .. state .. ", record " .. n .. ", "
-        .. QCB.BLOCKS .. " blocks")
+        .. QCB.BLOCKS .. " blocks" .. (QCB.StatusNote and QCB.StatusNote() or ""))
 end
 
 QCB.Start()

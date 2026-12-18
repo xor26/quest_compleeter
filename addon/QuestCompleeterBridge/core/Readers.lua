@@ -188,6 +188,11 @@ function Read.Zone()
     return zones[name] or 0
 end
 
+-- Shapeshift form id; only record v2 carries it.
+function Read.Form()
+    return nil
+end
+
 function Read.Facing()
     if not GetPlayerFacing then
         return nil

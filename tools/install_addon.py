@@ -4,9 +4,11 @@ Usage:
     python tools/install_addon.py --client wotlk --addons-dir "C:/WoW335/Interface/AddOns"
     python tools/install_addon.py --client vanilla            # addons dir from settings.yaml
     python tools/install_addon.py --client tbc --selftest      # paint the test pattern
+    python tools/install_addon.py --client modern --interface 120001   # 12.x, own server
 
 Copies the shared core plus only that client's compat file, and writes the
-``.toc`` (Interface 11200 / 20400 / 30300) and ``Config.lua`` from the
+``.toc`` (Interface 11200 / 20400 / 30300; for ``modern`` the number from
+``--interface`` or ``wow.interface``) and ``Config.lua`` from the
 ``bridge`` and ``wow`` sections of the settings. Run once per installed client.
 
 Zone ids: if ``data/questdb/<client>/zones_<locale>.json`` exists (written by
@@ -33,6 +35,8 @@ CLIENTS = {
     "vanilla": {"interface": 11200, "name": "1.12.1"},
     "tbc": {"interface": 20400, "name": "2.4.3"},
     "wotlk": {"interface": 30300, "name": "3.3.5a"},
+    # 12.x builds differ between servers: the Interface number comes from config.
+    "modern": {"interface": None, "name": "12.x"},
 }
 LOAD_ORDER = ["Config.lua", "core/Encoder.lua", "core/Readers.lua", None, "core/Bridge.lua"]
 
@@ -79,6 +83,7 @@ def config_lua(
         "offset_y": bridge.offset[1],
         "selftest": selftest,
         "zones": zones,
+        "curve_full_scale": bridge.curve_full_scale if client == "modern" else None,
     }
     lines = ["-- Written by tools/install_addon.py; edit configs/settings.yaml instead.", ""]
     lines.append("QCB_Config = {")
@@ -89,10 +94,10 @@ def config_lua(
     return "\n".join(lines) + "\n"
 
 
-def toc(client: str) -> str:
+def toc(client: str, interface: int | None = None) -> str:
     files = [f if f is not None else f"compat/{client}.lua" for f in LOAD_ORDER]
     header = [
-        f"## Interface: {CLIENTS[client]['interface']}",
+        f"## Interface: {interface or CLIENTS[client]['interface']}",
         "## Title: QuestCompleeterBridge",
         f"## Notes: State strip for the QuestCompleeter bot ({CLIENTS[client]['name']})",
         "## Version: 1",
@@ -115,10 +120,18 @@ def install(
     bridge: BridgeConfig,
     zones: dict[str, int] | None = None,
     selftest: bool = False,
+    interface: int | None = None,
 ) -> Path:
-    """Assemble the addon for ``client`` into ``addons_dir``; returns its folder."""
+    """Assemble the addon for ``client`` into ``addons_dir``; returns its folder.
+
+    ``interface`` is required for ``modern`` and ignored for the other clients.
+    """
     if client not in CLIENTS:
         raise ValueError(f"unknown client {client!r}; expected one of {sorted(CLIENTS)}")
+    if client == "modern" and interface is None:
+        raise ValueError("the modern client needs its Interface number (wow.interface)")
+    if client != "modern":
+        interface = None
     if not addons_dir.is_dir():
         raise FileNotFoundError(f"AddOns directory not found: {addons_dir}")
     if client == "vanilla" and bridge.range_action_slot is None:
@@ -131,7 +144,7 @@ def install(
     for name in ("Encoder.lua", "Readers.lua", "Bridge.lua"):
         shutil.copy2(SOURCE / "core" / name, target / "core" / name)
     shutil.copy2(SOURCE / "compat" / f"{client}.lua", target / "compat" / f"{client}.lua")
-    (target / f"{ADDON}.toc").write_text(toc(client), encoding="utf-8")
+    (target / f"{ADDON}.toc").write_text(toc(client, interface), encoding="utf-8")
     (target / "Config.lua").write_text(
         config_lua(client, bridge, zones, selftest), encoding="utf-8"
     )
@@ -145,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "settings.yaml")
     parser.add_argument("--zones", type=Path, help="zone name -> id JSON")
     parser.add_argument("--selftest", action="store_true", help="paint the test pattern")
+    parser.add_argument("--interface", type=int, help="modern only; default: wow.interface")
     args = parser.parse_args(argv)
 
     settings = load_config(args.config)
@@ -161,7 +175,14 @@ def main(argv: list[str] | None = None) -> int:
     if zones is None:
         print(f"note: no zone table at {zones_path}; the addon reports zone id 0")
     try:
-        target = install(client, addons_dir, settings.bridge, zones, args.selftest)
+        target = install(
+            client,
+            addons_dir,
+            settings.bridge,
+            zones,
+            args.selftest,
+            interface=args.interface or settings.wow.interface,
+        )
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -3,7 +3,8 @@
 Paints the player's state into a strip of solid-colour blocks at the top-left
 of the screen; the bot captures the screen and decodes it
 (`src/wowbot/perception/bridge.py`). Supported clients: 1.12.1 (`vanilla`),
-2.4.3 (`tbc`), 3.3.5a (`wotlk`), on the operator's own servers.
+2.4.3 (`tbc`), 3.3.5a (`wotlk`), and a modern 12.x client (`modern`), on the
+operator's own servers only.
 
 Install for one client (run once per client):
 
@@ -24,10 +25,11 @@ QuestCompleeterBridge/
   compat/vanilla.lua 1.12.1 overrides                    (Lua 5.0)
   compat/tbc.lua     2.4.3 overrides                     (Lua 5.1)
   compat/wotlk.lua   3.3.5a overrides                    (Lua 5.1)
+  compat/modern.lua  12.x overrides: secret values, curves (Lua 5.1)
 ```
 
 The install tool writes `QuestCompleeterBridge.toc` (Interface 11200 / 20400 /
-30300) and `Config.lua`, and copies only that client's compat file. Load order:
+30300, or `wow.interface` for `modern`) and `Config.lua`, and copies only that client's compat file. Load order:
 `Config.lua`, `core/Encoder.lua`, `core/Readers.lua`, `compat/<client>.lua`,
 `core/Bridge.lua`.
 
@@ -36,7 +38,14 @@ no `%` operator (use `QCB.imod`), no `...`/`select`, no `string.gmatch`, no
 bitwise library, no `SetColorTexture`; handlers must work both with explicit
 arguments (5.1 clients) and with the 1.12 globals `event`/`arg1`.
 
-## Record format v1 (single source of truth)
+## Record format v1 and v2 (single source of truth)
+
+Record **v1** is painted by the 1.12.1, 2.4.3 and 3.3.5a clients. Record
+**v2** is painted by the `modern` client, where health and power are secret
+values that addon code cannot do arithmetic on. v2 is v1 with a longer payload
+(form + reserved) and four **vitals blocks** after the checksum block; see
+[Record v2](#record-v2-modern-client) below. Everything not listed there is
+the same in both versions.
 
 ### Sextets and blocks
 
@@ -72,12 +81,12 @@ code 1 = Lua error in the update (the message is printed once in chat),
 
 | Sextets | Field |
 |---|---|
-| 1 | record version = 1 |
-| 1 | client: 1 = vanilla, 2 = tbc, 3 = wotlk |
+| 1 | record version: 1, or 2 on the modern client |
+| 1 | client: 1 = vanilla, 2 = tbc, 3 = wotlk, 4 = modern |
 | 1 | record type: 1 = state, 62 = self-test (2 reserved for the quest log) |
 | 3 | frame counter, +1 per painted record, wraps at 262144 |
 | 2 | availability mask (bits below) |
-| 2 | payload length in sextets = 59 |
+| 2 | payload length in sextets: 59 (v1), 62 (v2) |
 
 ### Availability mask
 
@@ -107,7 +116,7 @@ Player HP %, player level, combat, dead and ghost are always present.
 |---|---|---|
 | 2 | player HP % | 0..100 |
 | 2 | player power % | 0..100 |
-| 1 | power type | `UnitPowerType`: 0 mana, 1 rage, 2 focus, 3 energy, 6 runic power |
+| 1 | power type | `UnitPowerType`: 0 mana, 1 rage, 2 focus, 3 energy, 6 runic power, 8 lunar power |
 | 2 | player level | |
 | 1 | player flags | bit 0 combat, 1 dead, 2 ghost, 3 casting, 4 channelling |
 | 1 | target flags | bit 0 exists, 1 dead, 2 tapped by someone else, 3 is a player, 4 in range |
@@ -136,3 +145,68 @@ UI error codes: 1 target not in front, 2 out of range, 3 line of sight,
 
 59 sextets, sextet *j* (0-based) = (7*j* + 5) mod 64; availability mask 0.
 The decoder checks every sextet; `/qcb selftest` toggles it.
+
+## Record v2 (modern client)
+
+### Layout
+
+| Block | Content |
+|---|---|
+| 0, 1 | magic, as in v1 |
+| 2 .. 25 | header (10 sextets) + payload (62 sextets) = 72 sextets = 24 blocks |
+| 26 | checksum over header + payload, as in v1 |
+| 27 .. 30 | vitals slots 0..3 (not covered by the checksum) |
+
+31 blocks in total, 124 px at the default 4 px.
+
+### Payload v2 (62 sextets)
+
+The 59 sextets of the v1 state payload, then:
+
+| Sextets | Field | Encoding |
+|---|---|---|
+| 1 | shapeshift form | `GetShapeshiftFormID()`: 0 = no form, 1..61 = the form id, 62 = another id, 63 = unavailable |
+| 2 | reserved | 0 |
+
+In v2 the v1 fields **player HP %**, **player power %** and **target HP %**
+are reserved and written as 0: those values come from the vitals blocks. The
+power type sextet stays and says what vitals slot 2 holds. Known form ids
+(confirm in game): 1 cat, 3 travel, 4 aquatic, 5 bear, 27 and 29 flight,
+31 moonkin, 36 treant.
+
+Any other v1 field that is a secret value on this client is reported
+unavailable through the availability mask (the whole target block when any
+target field is secret).
+
+The self-test record (type 62) carries 62 pattern sextets: sextet *j* =
+(7*j* + 5) mod 64.
+
+### Vitals blocks
+
+Each block is painted by the client from a colour curve; the addon never sees
+the value. Channels are 8-bit, **not** sextets:
+
+- R = value × 255 (0 % → 0, 100 % → 255), linear
+- G = 255 − R
+- B = slot marker
+
+| Slot | Block | Marker B | Value |
+|---|---|---|---|
+| 0 | 27 | 48 | player HP: `UnitHealthPercent("player", false, curve)` |
+| 1 | 28 | 112 | player mana: `UnitPowerPercent("player", 0, false, curve)` |
+| 2 | 29 | 176 | player current power (power type from the record): `UnitPowerPercent("player", UnitPowerType("player"), false, curve)` |
+| 3 | 30 | 240 | target HP: `UnitHealthPercent("target", false, curve)`, black when there is no target |
+
+A block is valid when |R + G − 255| ≤ 4 and |B − marker| ≤ 4; the value is
+((R + 255 − G) / 2) / 255 × 100 %. Anything else, including black
+`(0, 0, 0)` (unavailable), decodes as unset. Resolution is about 0.4 %.
+
+Each curve has two linear points, `x = 0 → (0, 1, m)` and
+`x = full scale → (1, 0, m)`, with `m` = marker / 255. The full scale is
+`bridge.curve_full_scale` (100 or 1, whichever range the client's percent
+functions return; `/qcb` prints the player's raw value when it is not
+secret).
+
+In self-test the four vitals blocks are evaluated with `curve:Evaluate` at
+known inputs: slot 0 = 0 %, slot 1 = 20 %, slot 2 = 60 %, slot 3 = 100 %
+(R = 0, 51, 153, 255). The decoder checks each within 1 %.

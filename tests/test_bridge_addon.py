@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from wowbot.config import BridgeConfig
-from wowbot.perception.bridge import decode_strip, render_strip
+from wowbot.perception.bridge import decode_strip, render_pixels
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = ROOT / "addon" / "QuestCompleeterBridge"
@@ -40,6 +40,9 @@ _FORBIDDEN = [
     (re.compile(r"SetColorTexture"), "SetColorTexture (not in these clients)"),
     (re.compile(r"\bC_[A-Z]\w*"), "C_ namespaces (not in these clients)"),
 ]
+# The 12.x compat file may use the modern painting call and C_* namespaces.
+_ALLOWED = {"modern.lua": {"SetColorTexture (not in these clients)",
+                           "C_ namespaces (not in these clients)"}}
 
 
 def _strip_strings_and_comments(src: str) -> str:
@@ -54,6 +57,8 @@ def test_lua_uses_common_subset(path: Path) -> None:
     code = _strip_strings_and_comments(path.read_text(encoding="utf-8"))
     for lineno, line in enumerate(code.splitlines(), 1):
         for pattern, why in _FORBIDDEN:
+            if why in _ALLOWED.get(path.name, ()):
+                continue
             assert not pattern.search(line), f"{path.name}:{lineno}: {why}: {line.strip()}"
 
 
@@ -74,8 +79,12 @@ FAKE = { textures = {}, frames = {}, chat = {}, time = 100, version = "3.3.5",
 local function noop() end
 
 local function NewTexture()
-    local t = { color = { 0, 0, 0, 0 } }
+    local t = { color = { 0, 0, 0, 0 }, vertex = { 1, 1, 1 } }
     function t:SetTexture(r, g, b, a) self.color = { r, g, b, a } end
+    function t:SetColorTexture(r, g, b, a) self.color = { r, g, b, a } end
+    function t:SetVertexColor(r, g, b)
+        self.vertex = { FAKE.Unwrap(r), FAKE.Unwrap(g), FAKE.Unwrap(b) }
+    end
     t.SetWidth, t.SetHeight, t.SetPoint = noop, noop, noop
     table.insert(FAKE.textures, t)
     return t
@@ -97,7 +106,7 @@ end
 
 -- Call a handler the way the client does: 5.1 clients pass arguments,
 -- 1.12.1 sets the globals `this`, `event` and `arg1`.
-local function Call(f, script, e, a1)
+local function Call(f, script, e, a1, a2)
     local fn = f.scripts[script]
     if not fn then return end
     if FAKE.style == "50" then
@@ -106,7 +115,7 @@ local function Call(f, script, e, a1)
     elseif script == "OnUpdate" then
         fn(f, a1)
     else
-        fn(f, e, a1)
+        fn(f, e, a1, a2)
     end
 end
 
@@ -115,16 +124,25 @@ function FAKE.Tick(elapsed)
     for _, f in ipairs(FAKE.frames) do Call(f, "OnUpdate", nil, elapsed) end
 end
 
-function FAKE.Fire(e, a1)
+function FAKE.Fire(e, a1, a2)
     for _, f in ipairs(FAKE.frames) do
-        if f.events[e] then Call(f, "OnEvent", e, a1) end
+        if f.events[e] then Call(f, "OnEvent", e, a1, a2) end
     end
 end
 
+-- What is on screen: texture colour times vertex colour.
 function FAKE.Colors()
     local out = {}
-    for i, t in ipairs(FAKE.textures) do out[i] = t.color end
+    for i, t in ipairs(FAKE.textures) do
+        local c, v = t.color, t.vertex
+        out[i] = { c[1] * v[1], c[2] * v[2], c[3] * v[3], c[4] }
+    end
     return out
+end
+
+function FAKE.Unwrap(v)
+    if type(v) == "table" and v.__secret then return v.value end
+    return v
 end
 
 UIParent = { GetEffectiveScale = function() return 0.9 end }
@@ -209,7 +227,113 @@ end
 function IsActionInRange(slot) return 0 end
 """
 
+# 12.x: secret values, colour curves, C_* namespaces, no gxResolution CVar.
+# A secret is a table marked __secret whose arithmetic and ordering raise, as
+# tainted code on the real client does. Boolean tests cannot be trapped in
+# plain Lua, so those are only covered by review and the in-game check.
+TWELVE_API = r"""
+FAKE.version = "12.0.5"
+FAKE.build = "61000"
+FAKE.secret = false        -- in combat: health and power become secret
+FAKE.scale = 100           -- range of UnitHealthPercent / UnitPowerPercent
+FAKE.no_mana_in_form = false
+FAKE.secret_target_level = false
+function GetCVar(k) return nil end
+function GetPhysicalScreenSize() return 3440, 1440 end
+UnitIsTapped, UnitIsTappedByPlayer, GetPlayerMapPosition, SetMapToCurrentZone = nil, nil, nil, nil
+GetContainerNumSlots, GetContainerItemInfo = nil, nil
+
+local SecretMeta = {}
+local function boom() error("attempt to use a secret value") end
+SecretMeta.__add, SecretMeta.__sub, SecretMeta.__mul, SecretMeta.__div = boom, boom, boom, boom
+SecretMeta.__lt, SecretMeta.__le, SecretMeta.__unm, SecretMeta.__concat = boom, boom, boom, boom
+local function Secret(v)
+    if not FAKE.secret then return v end
+    return setmetatable({ __secret = true, value = v }, SecretMeta)
+end
+function issecretvalue(v) return type(v) == "table" and v.__secret == true end
+local plainToNumber = tonumber
+function tonumber(v, base)  -- a secret stays secret (it is still a number)
+    if issecretvalue(v) then return v end
+    return plainToNumber(v, base)
+end
+
+Enum = { PowerType = { Mana = 0, Rage = 1, Energy = 3 }, LuaCurveType = { Linear = 0 } }
+function CreateColor(r, g, b, a)
+    return { r = r, g = g, b = b, a = a,
+             GetRGB = function(self) return Secret(self.r), Secret(self.g), Secret(self.b) end }
+end
+C_CurveUtil = {}
+function C_CurveUtil.CreateColorCurve()
+    local c = { points = {} }
+    function c:SetType(t) self.type = t end
+    function c:AddPoint(x, color) table.insert(self.points, { x = x, c = color }) end
+    function c:Evaluate(x)
+        x = FAKE.Unwrap(x)
+        local p0, p1 = self.points[1], self.points[2]
+        local t = (x - p0.x) / (p1.x - p0.x)
+        if t < 0 then t = 0 elseif t > 1 then t = 1 end
+        local function mix(k) return p0.c[k] + (p1.c[k] - p0.c[k]) * t end
+        return CreateColor(mix("r"), mix("g"), mix("b"), 1)
+    end
+    return c
+end
+
+U.player.form = nil
+U.player.power = { [0] = { 400, 1000 }, [1] = { 30, 100 }, [3] = { 75, 100 } }
+function UnitHealth(u) return Secret(U[u].hp) end
+function UnitHealthMax(u) return Secret(U[u].hpmax) end
+function UnitPower(u, t) return Secret(U[u].power[t or U[u].ptype][1]) end
+function UnitPowerMax(u, t) return Secret(U[u].power[t or U[u].ptype][2]) end
+function UnitHealthPercent(u, usePredicted, curve)
+    local pct = U[u].hp / U[u].hpmax * FAKE.scale
+    if curve then return curve:Evaluate(Secret(pct)) end
+    return Secret(pct)
+end
+function UnitPowerPercent(u, ptype, unmodified, curve)
+    ptype = ptype or U[u].ptype
+    if FAKE.no_mana_in_form and ptype == 0 and U[u].ptype ~= 0 then return nil end
+    local p = U[u].power[ptype]
+    local pct = p[1] / p[2] * FAKE.scale
+    if curve then return curve:Evaluate(Secret(pct)) end
+    return Secret(pct)
+end
+function GetShapeshiftFormID() return U.player.form end
+local level = UnitLevel
+function UnitLevel(u)
+    if u == "target" and FAKE.secret_target_level then
+        local s = FAKE.secret
+        FAKE.secret = true
+        local v = Secret(level(u))
+        FAKE.secret = s
+        return v
+    end
+    return level(u)
+end
+function UnitIsTapDenied(u) return U[u].tapped and not U[u].tappedByPlayer end
+function UnitCastingInfo(u) if FAKE.casting then return "Wrath" end end
+function UnitChannelInfo(u) return nil end
+function GetPlayerFacing() return math.pi / 2 end
+
+C_Spell = {}
+function C_Spell.GetSpellCooldown(name)
+    local c = CD[name]
+    if not c then return nil end
+    return { startTime = c[1], duration = c[2], isEnabled = true, modRate = 1 }
+end
+function C_Spell.IsSpellUsable(name) return name ~= "Frost Nova" end
+function C_Spell.IsSpellInRange(name, unit) return true end
+C_Map = {}
+function C_Map.GetBestMapForUnit(u) return 1429 end
+function C_Map.GetPlayerMapPosition(map, u)
+    return { GetXY = function(self) return 0.4321, 0.8765 end }
+end
+C_Container = {}
+function C_Container.GetContainerNumFreeSlots(bag) return 4, 0 end
+"""
+
 CLIENT_SETUP = {
+    "modern": TWELVE_API,
     "wotlk": MODERN_API + WOTLK_API,
     "tbc": MODERN_API + 'FAKE.version = "2.4.3"\nFAKE.build = "8606"\n',
     "vanilla": VANILLA_API,
@@ -218,12 +342,13 @@ CLIENT_SETUP = {
 SPELLS = ["Fireball", "Frost Nova", "Shoot"]
 
 
-def _bridge_cfg(client: str) -> BridgeConfig:
+def _bridge_cfg(client: str, curve_full_scale: int = 100) -> BridgeConfig:
     return BridgeConfig(
         enabled=True,
         spells=SPELLS,
         gcd_spell="Shoot",
         range_action_slot=2 if client == "vanilla" else None,
+        curve_full_scale=curve_full_scale,
     )
 
 
@@ -233,14 +358,16 @@ def load_addon(
     selftest: bool = False,
     api_client: str | None = None,
     extra: str = "",
+    curve_full_scale: int = 100,
 ):
     """Install the addon for ``client`` and run it in a fake ``api_client`` world."""
     folder = install_addon.install(
         client,
         tmp_path,
-        _bridge_cfg(client),
+        _bridge_cfg(client, curve_full_scale),
         zones={"Elwynn Forest": 12},
         selftest=selftest,
+        interface=120005 if client == "modern" else None,
     )
     rt = lupa.LuaRuntime(unpack_returned_tuples=True)
     rt.execute(FAKE_API)
@@ -254,12 +381,13 @@ def load_addon(
 
 
 def paint(rt) -> np.ndarray:
+    """Render the fake textures as 8-bit screen pixels, as the capture sees them."""
     colors = rt.globals().FAKE.Colors()
-    blocks = []
+    pixels = []
     for i in range(1, len(colors) + 1):
         c = colors[i]
-        blocks.append([round(c[k] * 63) for k in (1, 2, 3)])
-    return render_strip(blocks, block_px=4, frame_size=(60, 200))
+        pixels.append([round(c[k] * 255) for k in (1, 2, 3)])
+    return render_pixels(pixels, block_px=4, frame_size=(60, 200))
 
 
 def tick_and_decode(rt, n: int = 2, spells=SPELLS):
@@ -372,6 +500,121 @@ def test_pixel_perfect_scale(tmp_path: Path) -> None:
     assert strip_frame.scale * 0.9 * 1440 / 768 == pytest.approx(1.0)
 
 
+# -- modern 12.x client -----------------------------------------------------------------
+
+
+def _vitals(p):
+    return (p.hp_pct, p.mana_pct, p.power_pct, p.target.hp_pct if p.target else None)
+
+
+def test_modern_round_trip_out_of_combat(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern")
+    assert rt.globals().QCB.BLOCKS == 31
+    reading = tick_and_decode(rt)
+    assert reading.status == "ok", reading.detail
+    p = reading.player
+    assert p.client == "modern" and p.form == "caster" and p.power_type == "mana"
+    assert _vitals(p) == pytest.approx((87, 40, 40, 55), abs=0.4)
+    assert p.level == 12 and p.in_combat and p.casting is False
+    t = p.target
+    assert t.hostile and t.tapped_by_other and (t.level, t.classification) == (11, "elite")
+    assert p.in_range is True and p.gcd_s == pytest.approx(0.9, abs=0.11)
+    assert [s.usable for s in p.spells] == [True, False, True]
+    assert p.map_x == pytest.approx(0.4321, abs=1e-5) and p.zone_id == 12
+    assert p.facing == pytest.approx(math.pi / 2, abs=2e-3) and p.free_bag_slots == 20
+
+
+def test_modern_in_combat_with_secret_values(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern", extra="FAKE.secret = true")
+    reading = tick_and_decode(rt)
+    assert reading.status == "ok", reading.detail
+    assert _vitals(reading.player) == pytest.approx((87, 40, 40, 55), abs=0.4)
+    rt.execute("U.player.hp = 123; U.target.hp = 7")
+    assert _vitals(tick_and_decode(rt).player) == pytest.approx((12.3, 40, 40, 7), abs=0.4)
+
+
+def test_fake_secrets_trap_old_readers(tmp_path: Path) -> None:
+    """The fake must bite: v1 readers computing on health fail in combat."""
+    rt = load_addon(tmp_path, "modern", extra="FAKE.secret = true")
+    ok = rt.execute("return pcall(QCB.Pct, UnitHealth('player'), UnitHealthMax('player'))")
+    assert ok[0] is False  # comparing or dividing a secret raises
+
+
+@pytest.mark.parametrize(
+    ("form", "ptype", "name", "power", "value"),
+    [(1, 3, "cat", "energy", 75), (5, 1, "bear", "rage", 30)],
+)
+def test_modern_druid_forms(tmp_path: Path, form, ptype, name, power, value) -> None:
+    extra = f"FAKE.secret = true; U.player.form = {form}; U.player.ptype = {ptype}"
+    p = tick_and_decode(load_addon(tmp_path, "modern", extra=extra)).player
+    assert (p.form, p.power_type) == (name, power)
+    assert p.power_pct == pytest.approx(value, abs=0.4)
+    assert p.mana_pct == pytest.approx(40, abs=0.4)
+    assert p.hp_pct == pytest.approx(87, abs=0.4)
+
+
+def test_modern_mana_missing_in_form_is_unset_not_zero(tmp_path: Path) -> None:
+    extra = "FAKE.no_mana_in_form = true; U.player.form = 1; U.player.ptype = 3"
+    rt = load_addon(tmp_path, "modern", extra=extra)
+    p = tick_and_decode(rt).player
+    assert p.mana_pct is None and p.power_pct == pytest.approx(75, abs=0.4)
+    rt.globals().SlashCmdList["QCB"]("")
+    assert "vitals error" in list(rt.globals().FAKE.chat.values())[-1]
+
+
+def test_modern_no_target(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern", extra="FAKE.secret = true; U.target.exists = false")
+    p = tick_and_decode(rt).player
+    assert p.target is None and p.target_available and p.in_range is False
+    assert p.hp_pct == pytest.approx(87, abs=0.4)
+
+
+def test_modern_secret_target_field_makes_target_unavailable(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern", extra="FAKE.secret_target_level = true")
+    p = tick_and_decode(rt).player
+    assert p.target is None and not p.target_available
+    assert p.hp_pct == pytest.approx(87, abs=0.4)
+
+
+def test_modern_curve_full_scale_one(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern", extra="FAKE.scale = 1; FAKE.secret = true",
+                    curve_full_scale=1)
+    assert _vitals(tick_and_decode(rt).player) == pytest.approx((87, 40, 40, 55), abs=0.4)
+
+
+def test_modern_selftest_checks_vitals(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern", selftest=True)
+    assert tick_and_decode(rt).status == "selftest_ok"
+    rt.globals().SlashCmdList["QCB"]("selftest")
+    assert tick_and_decode(rt).status == "ok"
+    note = list(rt.globals().FAKE.chat.values())[-1]
+    assert "modern running" in note and "31 blocks" in note and "hp raw 87" in note
+
+
+def test_modern_ui_error_message_has_type_first(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern")
+    rt.globals().FAKE.Fire("UI_ERROR_MESSAGE", 51, "Out of range.")
+    p = tick_and_decode(rt).player
+    assert (p.ui_error, p.ui_error_seq) == ("out_of_range", 1)
+
+
+def test_modern_scale_from_physical_screen_size(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern")
+    strip_frame = rt.globals().FAKE.frames[1]
+    assert strip_frame.scale * 0.9 * 1440 / 768 == pytest.approx(1.0)
+
+
+def test_modern_addon_in_old_client_paints_error(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "modern", api_client="wotlk")
+    reading = tick_and_decode(rt)
+    assert reading.status == "addon_error" and "wrong client" in reading.detail
+
+
+def test_old_addon_in_modern_client_paints_error(tmp_path: Path) -> None:
+    rt = load_addon(tmp_path, "wotlk", api_client="modern")
+    assert tick_and_decode(rt).status == "addon_error"
+
+
 # -- install tool ------------------------------------------------------------------------
 
 
@@ -395,6 +638,18 @@ def test_install_replaces_previous_install(tmp_path: Path) -> None:
     install_addon.install("wotlk", tmp_path, _bridge_cfg("wotlk"))
     folder = install_addon.install("tbc", tmp_path, _bridge_cfg("tbc"))
     assert sorted(p.name for p in (folder / "compat").iterdir()) == ["tbc.lua"]
+
+
+def test_install_modern_needs_interface(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Interface"):
+        install_addon.install("modern", tmp_path, _bridge_cfg("modern"))
+    folder = install_addon.install("modern", tmp_path, _bridge_cfg("modern"), interface=120005)
+    toc = (folder / "QuestCompleeterBridge.toc").read_text(encoding="utf-8")
+    assert "## Interface: 120005" in toc and "compat\\modern.lua" in toc
+    assert sorted(p.name for p in (folder / "compat").iterdir()) == ["modern.lua"]
+    assert "curve_full_scale = 100" in (folder / "Config.lua").read_text(encoding="utf-8")
+    old = install_addon.install("wotlk", tmp_path, _bridge_cfg("wotlk"), interface=120005)
+    assert "## Interface: 30300" in (old / "QuestCompleeterBridge.toc").read_text("utf-8")
 
 
 def test_install_rejects_missing_dir_and_unknown_client(tmp_path: Path) -> None:

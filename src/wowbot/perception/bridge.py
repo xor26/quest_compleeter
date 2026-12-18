@@ -3,7 +3,9 @@
 The format is specified in ``addon/README.md``. In short: a row of square
 blocks at the top-left of the screen; each block's R, G, B carry three 6-bit
 sextets; blocks 0-1 are magic, then a 10-sextet header, a 59-sextet payload
-and a per-channel checksum block.
+and a per-channel checksum block. Record v2 (the modern 12.x client) has a
+62-sextet payload and is followed by four curve-painted vitals blocks whose
+channels are 8-bit values, not sextets.
 
 ``decode_strip`` is a pure function of one frame. ``BridgeReader`` adds what
 needs memory across frames: the cached strip position, the offline counter
@@ -29,7 +31,19 @@ BODY_BLOCKS = (HEADER_LEN + PAYLOAD_LEN) // 3  # 23
 BLOCKS = 2 + BODY_BLOCKS + 1  # 26
 MAX_SPELLS = 8
 
-CLIENT_IDS = {1: "vanilla", 2: "tbc", 3: "wotlk"}
+# Record v2 (modern client): longer payload, then the vitals blocks.
+RECORD_VERSION_V2 = 2
+PAYLOAD_LEN_V2 = 62
+BODY_BLOCKS_V2 = (HEADER_LEN + PAYLOAD_LEN_V2) // 3  # 24
+RECORD_BLOCKS_V2 = 2 + BODY_BLOCKS_V2 + 1  # 27
+VITALS = 4  # player HP, player mana, player current power, target HP
+BLOCKS_V2 = RECORD_BLOCKS_V2 + VITALS  # 31
+VITAL_MARKERS = (48, 112, 176, 240)  # B channel of slots 0..3
+VITAL_TOL = 4  # |R + G - 255| and |B - marker| limits, 8-bit units
+VITALS_SELFTEST = (0.0, 20.0, 60.0, 100.0)
+PAYLOAD_LENS = {RECORD_VERSION: PAYLOAD_LEN, RECORD_VERSION_V2: PAYLOAD_LEN_V2}
+
+CLIENT_IDS = {1: "vanilla", 2: "tbc", 3: "wotlk", 4: "modern"}
 CLIENT_NUMBERS = {name: number for number, name in CLIENT_IDS.items()}
 RECORD_STATE = 1
 RECORD_SELFTEST = 62
@@ -58,7 +72,19 @@ UI_ERRORS = {
     63: "other",
 }
 CLASSIFICATIONS = ("normal", "elite", "rareelite", "worldboss", "rare", "trivial")
-POWER_TYPES = {0: "mana", 1: "rage", 2: "focus", 3: "energy", 6: "runic_power"}
+POWER_TYPES = {0: "mana", 1: "rage", 2: "focus", 3: "energy", 6: "runic_power", 8: "lunar_power"}
+# GetShapeshiftFormID values (record v2); 0 = no form, 62 = another id.
+FORMS = {
+    0: "caster",
+    1: "cat",
+    3: "travel",
+    4: "aquatic",
+    5: "bear",
+    27: "flight",
+    29: "flight",
+    31: "moonkin",
+    36: "treant",
+}
 
 # A pixel matches a magic colour when every channel is within this many
 # 8-bit units; finding the strip needs much less precision than decoding it
@@ -75,7 +101,7 @@ class TargetState:
     tapped_by_other: bool
     is_player: bool
     reaction: int | None  # UnitReaction 1..8 (1-3 hostile, 4 neutral, 5-8 friendly)
-    hp_pct: int
+    hp_pct: float | None  # int on v1; float on modern, None if its vitals block is damaged
     level: int | None  # None = unknown, -1 = "??" (skull)
     classification: str
 
@@ -97,7 +123,7 @@ class PlayerState:
 
     client: str
     counter: int
-    hp_pct: int
+    hp_pct: float | None  # int on v1; float on modern, None if its vitals block is damaged
     level: int
     in_combat: bool
     dead: bool
@@ -118,6 +144,9 @@ class PlayerState:
     ui_error: str | None  # last UI error since login, None = none yet
     ui_error_seq: int
     free_bag_slots: int | None
+    # Mana even while another power is shown (druid forms); v1: when power is mana.
+    mana_pct: float | None = None
+    form: str | None = None  # record v2 only: caster, cat, bear, ... or other
 
 
 @dataclass(slots=True)
@@ -158,8 +187,25 @@ def checksum(sextets: list[int] | np.ndarray) -> tuple[int, int, int]:
     return tuple(int(s[k::3].sum() % 64) for k in range(3))  # type: ignore[return-value]
 
 
-def selftest_payload() -> list[int]:
-    return [(7 * j + 5) % 64 for j in range(PAYLOAD_LEN)]
+def selftest_payload(length: int = PAYLOAD_LEN) -> list[int]:
+    return [(7 * j + 5) % 64 for j in range(length)]
+
+
+def decode_vital(rgb, slot: int) -> float | None:
+    """A vitals block's value in percent, or None if it fails its checks."""
+    r, g, b = (int(v) for v in rgb)
+    if abs(r + g - 255) > VITAL_TOL or abs(b - VITAL_MARKERS[slot]) > VITAL_TOL:
+        return None
+    value = (r + 255 - g) / 2.0 / 255.0 * 100.0
+    return round(min(100.0, max(0.0, value)), 1)
+
+
+def vital_pixel(value: float | None, slot: int) -> list[int]:
+    """The RGB bytes the addon paints for ``value`` percent (None = black)."""
+    if value is None:
+        return [0, 0, 0]
+    r = round(value / 100.0 * 255)
+    return [r, 255 - r, VITAL_MARKERS[slot]]
 
 
 class _Cursor:
@@ -222,23 +268,38 @@ def locate_strip(frame: np.ndarray, search: tuple[int, int] = (400, 120)) -> Str
     return None
 
 
+def sample_pixels(
+    frame: np.ndarray, loc: StripLocation, count: int = BLOCKS_V2
+) -> np.ndarray | None:
+    """RGB bytes at the centres of up to ``count`` blocks, shape (n, 3).
+
+    Fewer than ``count`` are returned when the frame ends first (a v1 strip
+    needs only 26); None if not even a v1 strip fits.
+    """
+    xs = np.floor(loc.x0 + (np.arange(count) + 0.5) * loc.pitch).astype(np.int64)
+    xs = xs[xs < frame.shape[1]]
+    y = math.floor(loc.y)
+    if y < 0 or y >= frame.shape[0] or len(xs) < BLOCKS:
+        return None
+    return _rgb(frame[y, xs]).astype(np.int64)
+
+
 def sample_blocks(frame: np.ndarray, loc: StripLocation, count: int = BLOCKS) -> np.ndarray | None:
     """Sextets of ``count`` blocks, shape (count, 3), or None if off-frame."""
-    xs = np.floor(loc.x0 + (np.arange(count) + 0.5) * loc.pitch).astype(np.int64)
-    y = math.floor(loc.y)
-    if y < 0 or y >= frame.shape[0] or xs[-1] >= frame.shape[1]:
+    pixels = sample_pixels(frame, loc, count)
+    if pixels is None or len(pixels) < count:
         return None
-    pixels = _rgb(frame[y, xs])
     return byte_to_sextet(pixels)
 
 
 # -- decoding ----------------------------------------------------------------------
 
 
-def decode_blocks(
-    blocks: np.ndarray, spell_names: list[str] | None = None
+def decode_pixels(
+    pixels: np.ndarray, spell_names: list[str] | None = None
 ) -> BridgeReading:
-    """Decode sampled blocks (sextets, shape (BLOCKS, 3)) into a reading."""
+    """Decode sampled block colours (RGB bytes, shape (n, 3)) into a reading."""
+    blocks = byte_to_sextet(pixels)
     if tuple(blocks[0]) != MAGIC0:
         return BridgeReading("missing", detail="no magic")
     if tuple(blocks[1]) == MAGIC1_ERROR:
@@ -249,9 +310,17 @@ def decode_blocks(
     if tuple(blocks[1]) != MAGIC1:
         return BridgeReading("missing", detail="no magic")
 
-    body = blocks[2 : 2 + BODY_BLOCKS].reshape(-1)
-    if tuple(int(v) for v in blocks[2 + BODY_BLOCKS]) != checksum(body):
+    v2 = int(blocks[2][0]) == RECORD_VERSION_V2
+    body_blocks = BODY_BLOCKS_V2 if v2 else BODY_BLOCKS
+    if v2 and len(blocks) < BLOCKS_V2:
+        return BridgeReading("missing", detail="strip off frame")
+    body = blocks[2 : 2 + body_blocks].reshape(-1)
+    if tuple(int(v) for v in blocks[2 + body_blocks]) != checksum(body):
         return BridgeReading("bad_checksum")
+    vitals = None
+    if v2:
+        first = RECORD_BLOCKS_V2
+        vitals = [decode_vital(pixels[first + i], i) for i in range(VITALS)]
 
     cur = _Cursor(body)
     version = cur.take(1)
@@ -261,14 +330,19 @@ def decode_blocks(
     mask = cur.take(2)
     length = cur.take(2)
     client = CLIENT_IDS.get(client_no)
-    if version != RECORD_VERSION or client is None or length != PAYLOAD_LEN:
+    if PAYLOAD_LENS.get(version) != length or client is None:
         return BridgeReading(
             "bad_header", detail=f"version={version} client={client_no} length={length}"
         )
 
     if record_type == RECORD_SELFTEST:
         payload = [int(v) for v in body[HEADER_LEN:]]
-        ok = payload == selftest_payload()
+        ok = payload == selftest_payload(length)
+        if vitals is not None:
+            ok = ok and all(
+                v is not None and abs(v - want) <= 1.0
+                for v, want in zip(vitals, VITALS_SELFTEST, strict=True)
+            )
         return BridgeReading(
             "selftest_ok" if ok else "selftest_bad", detail=client, online=ok
         )
@@ -276,13 +350,21 @@ def decode_blocks(
         return BridgeReading("bad_header", detail=f"record type {record_type}")
 
     return BridgeReading(
-        "ok", player=_decode_state(cur, client, counter, mask, spell_names), online=True
+        "ok",
+        player=_decode_state(cur, client, counter, mask, spell_names, vitals),
+        online=True,
     )
 
 
 def _decode_state(
-    cur: _Cursor, client: str, counter: int, mask: int, spell_names: list[str] | None
+    cur: _Cursor,
+    client: str,
+    counter: int,
+    mask: int,
+    spell_names: list[str] | None,
+    vitals: list[float | None] | None = None,
 ) -> PlayerState:
+    """``vitals`` (record v2): HP, mana, current power, target HP in percent."""
     def has(bit: int) -> bool:
         return bool(mask & bit)
 
@@ -307,6 +389,16 @@ def _decode_state(
     ui_error = cur.take(1)
     ui_seq = cur.take(1)
     bags = cur.take(2)
+    form: str | None = None
+    hp_value: float | None = hp
+    power_value: float | None = power
+    t_hp_value: float | None = t_hp
+    mana_value: float | None = power if has(AV_POWER) and power_type == 0 else None
+    if vitals is not None:
+        form_code = cur.take(1)
+        cur.take(2)  # reserved
+        form = None if form_code == 63 else FORMS.get(form_code, "other")
+        hp_value, mana_value, power_value, t_hp_value = vitals
 
     target = None
     if has(AV_TARGET) and tflags & 1:
@@ -315,7 +407,7 @@ def _decode_state(
             tapped_by_other=bool(tflags & 4),
             is_player=bool(tflags & 8),
             reaction=reaction or None,
-            hp_pct=t_hp,
+            hp_pct=t_hp_value,
             level=None if t_level == 0 else (-1 if t_level == 1 else t_level - 1),
             classification=CLASSIFICATIONS[t_class] if t_class < len(CLASSIFICATIONS) else "normal",
         )
@@ -331,12 +423,12 @@ def _decode_state(
     return PlayerState(
         client=client,
         counter=counter,
-        hp_pct=hp,
+        hp_pct=hp_value,
         level=level,
         in_combat=bool(pflags & 1),
         dead=bool(pflags & 2),
         ghost=bool(pflags & 4),
-        power_pct=power if has(AV_POWER) else None,
+        power_pct=power_value if has(AV_POWER) else None,
         power_type=POWER_TYPES.get(power_type, str(power_type)) if has(AV_POWER) else None,
         casting=bool(pflags & 8) if has(AV_CASTING) else None,
         channeling=bool(pflags & 16) if has(AV_CASTING) else None,
@@ -354,6 +446,8 @@ def _decode_state(
         else None,
         ui_error_seq=ui_seq,
         free_bag_slots=bags if has(AV_BAGS) else None,
+        mana_pct=mana_value,
+        form=form,
     )
 
 
@@ -364,7 +458,7 @@ def _refine(
 
     The pitch measured from blocks 0-1 is only accurate to about a pixel when
     the strip is scaled, and the error grows along the strip; the checksum
-    picks the pitch that is right for all 26 blocks.
+    picks the pitch that is right for all the record's blocks.
     """
     candidates = sorted(
         (est.pitch + d / 20.0 for d in range(-20, 21)), key=lambda p: abs(p - est.pitch)
@@ -374,10 +468,10 @@ def _refine(
         if pitch < 1.0:
             continue
         loc = StripLocation(est.x0, est.y, pitch)
-        blocks = sample_blocks(frame, loc)
-        if blocks is None:
+        pixels = sample_pixels(frame, loc)
+        if pixels is None:
             continue
-        reading = decode_blocks(blocks, spell_names)
+        reading = decode_pixels(pixels, spell_names)
         if reading.status not in ("bad_checksum", "missing"):
             return reading, loc
         if first is None:
@@ -395,10 +489,10 @@ def decode_strip(
 ) -> tuple[BridgeReading, StripLocation | None]:
     """Decode the strip at ``location``, or locate it first when not given."""
     if location is not None:
-        blocks = sample_blocks(frame, location)
-        if blocks is None:
+        pixels = sample_pixels(frame, location)
+        if pixels is None:
             return BridgeReading("missing", detail="strip off frame"), None
-        return decode_blocks(blocks, spell_names), location
+        return decode_pixels(pixels, spell_names), location
     est = locate_strip(frame, search)
     if est is None:
         return BridgeReading("missing", detail="strip not found"), None
@@ -411,8 +505,8 @@ def decode_strip(
 def encode_body(header: list[int], payload: list[int]) -> list[list[int]]:
     """Blocks (as sextet triples) for a record: magic, body, checksum."""
     body = header + payload
-    if len(body) != HEADER_LEN + PAYLOAD_LEN:
-        raise ValueError(f"body must be {HEADER_LEN + PAYLOAD_LEN} sextets, got {len(body)}")
+    if len(header) != HEADER_LEN or len(payload) not in PAYLOAD_LENS.values():
+        raise ValueError(f"bad body: header {len(header)}, payload {len(payload)} sextets")
     blocks = [list(MAGIC0), list(MAGIC1)]
     blocks += [body[i : i + 3] for i in range(0, len(body), 3)]
     blocks.append(list(checksum(body)))
@@ -425,16 +519,29 @@ def render_strip(
     frame_size: tuple[int, int] = (200, 400),
     offset: tuple[int, int] = (0, 0),
     channels: int = 4,
+    vitals: list[list[int]] | None = None,
 ) -> np.ndarray:
-    """Paint sextet blocks into a BGR(A) frame of ``frame_size`` (h, w)."""
+    """Paint sextet blocks, then optional raw RGB ``vitals``, into a frame."""
+    pixels = [[sextet_to_byte(s) for s in block] for block in blocks]
+    return render_pixels(pixels + list(vitals or []), block_px, frame_size, offset, channels)
+
+
+def render_pixels(
+    pixels: list[list[int]],
+    block_px: int = 4,
+    frame_size: tuple[int, int] = (200, 400),
+    offset: tuple[int, int] = (0, 0),
+    channels: int = 4,
+) -> np.ndarray:
+    """Paint blocks of RGB bytes into a BGR(A) frame of ``frame_size`` (h, w)."""
     h, w = frame_size
     frame = np.full((h, w, channels), 40, dtype=np.uint8)
     ox, oy = offset
-    for i, (r, g, b) in enumerate(blocks):
+    for i, (r, g, b) in enumerate(pixels):
         x = ox + i * block_px
-        frame[oy : oy + block_px, x : x + block_px, 0] = sextet_to_byte(b)
-        frame[oy : oy + block_px, x : x + block_px, 1] = sextet_to_byte(g)
-        frame[oy : oy + block_px, x : x + block_px, 2] = sextet_to_byte(r)
+        frame[oy : oy + block_px, x : x + block_px, 0] = b
+        frame[oy : oy + block_px, x : x + block_px, 1] = g
+        frame[oy : oy + block_px, x : x + block_px, 2] = r
         if channels == 4:
             frame[oy : oy + block_px, x : x + block_px, 3] = 255
     return frame
@@ -529,13 +636,23 @@ def hud_text(reading: BridgeReading | None) -> str:
         extra = f" ({reading.detail})" if reading.detail else ""
         prefix = "BRIDGE OFFLINE" if not reading.online else "bridge"
         return f"{prefix}: {status}{extra}"
-    parts = [f"bridge {p.client}", f"hp {p.hp_pct}%"]
-    if p.power_pct is not None:
-        parts.append(f"{p.power_type} {p.power_pct}%")
+    parts = [f"bridge {p.client}", f"hp {_pct(p.hp_pct)}"]
+    if p.form is not None:
+        parts.append(p.form)
+    if p.mana_pct is not None and p.power_type != "mana":
+        parts.append(f"mana {_pct(p.mana_pct)}")
+    if p.power_type is not None:
+        parts.append(f"{p.power_type} {_pct(p.power_pct)}")
     if p.target is not None:
-        parts.append(f"tgt {p.target.hp_pct}%" + (" dead" if p.target.dead else ""))
+        parts.append(f"tgt {_pct(p.target.hp_pct)}" + (" dead" if p.target.dead else ""))
     if p.map_x is not None and p.map_y is not None:
         parts.append(f"xy {p.map_x * 100:.1f},{p.map_y * 100:.1f} z{p.zone_id}")
     if p.in_combat:
         parts.append("COMBAT")
     return "  ".join(parts)
+
+
+def _pct(value: float | None) -> str:
+    if value is None:
+        return "?"
+    return f"{value:g}%"
