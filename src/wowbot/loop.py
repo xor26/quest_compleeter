@@ -170,7 +170,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                     (
                         (
                             f"fps={metrics.fps:4.1f}  targets={len(targets)}  "
-                            f"state={brain.state.value}  key={action.key if action else '-'}"
+                            f"state={brain.state.value}  key={f'{action.key} ({action.reason})' if action else '-'}"
                         ),
                         (255, 255, 255),
                     ),

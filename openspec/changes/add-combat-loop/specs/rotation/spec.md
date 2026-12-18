@@ -1,14 +1,21 @@
 # Spec Delta
 
-## ADDED Requirements
+## MODIFIED Requirements
 
-### Requirement: Priority rotation
-When `control.rotation` is a list of priority entries, the policy SHALL, once the GCD is ready, emit the key of the first entry whose spell the bridge reports usable and off cooldown and whose conditions hold, and SHALL emit nothing if no entry qualifies.
+### Requirement: Hostile-only engagement
+While `combat.enabled` is false, the brain SHALL produce actions only while at least one target is classified `hostile`; friendly, neutral, and unknown targets leave it idle with no input. With `combat.enabled` true, the combat loop's own rules apply instead.
 
-#### Scenario: Execute phase
-- **WHEN** an entry with condition "target HP below 20 %" is listed first and the target is at 15 %
-- **THEN** that entry's key is emitted
+#### Scenario: Friend on screen
+- **WHEN** only friendly or neutral targets are visible
+- **THEN** no action is produced and the brain state is `idle`
 
-#### Scenario: Everything on cooldown
-- **WHEN** no entry is usable
-- **THEN** no action is emitted and the key index does not change
+#### Scenario: Hostile on screen, cooldown ready
+- **WHEN** a hostile target is visible and the GCD window has passed
+- **THEN** an action is produced
+
+### Requirement: Cooldown visibility
+While `combat.enabled` is false, the brain SHALL report `cast` while it has just emitted an action, `gcd_wait` while a hostile target is present but the GCD gate holds it back, and `idle` otherwise — the state the preview HUD displays. With `combat.enabled` true, it SHALL report the combat loop's state.
+
+#### Scenario: Held back by the gate
+- **WHEN** a hostile target is visible inside the GCD window
+- **THEN** the reported state is `gcd_wait` and no key is sent

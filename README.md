@@ -116,6 +116,18 @@ check `/qcb selftest` in game: the HUD shows `SELFTEST OK`. Full setup,
 in-game check, API and troubleshooting: `docs/bridge.md`. Strip format:
 `addon/README.md`.
 
+## Combat loop (druid, bear only)
+
+With `combat.enabled: true` (needs `bridge.enabled: true`) the brain runs a
+first, bear-only loop: `Tab` to a valid target, bear form (`9`), Faerie Fire
+(`x`), Maul (`1`) once per GCD until the target dies; then, out of combat
+below 70 % HP, caster form (`9`), Rejuvenation (`q`) and Regrowth (`e`), and
+repeat. Keys, threshold and timeouts are under `combat:` in
+`configs/settings.yaml`. It doesn't walk, turn or loot yet: Faerie Fire has
+to pull the mob to you. Start in caster form on clients that don't report the
+form (all but `modern`). The HUD shows the loop's state and the reason for
+each key. Spec: `openspec/changes/add-combat-loop/`.
+
 ## Spec-driven workflow
 
 - `/openspec-propose "implement nameplate detection"` -> proposal, specs, design, tasks
