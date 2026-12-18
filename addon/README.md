@@ -34,9 +34,10 @@ addon therefore never calls `UnitHealth`, `UnitHealthMax`, `UnitPower` or
 `UnitPowerMax` (the lint in `tests/test_bridge_addon.py` checks this); health
 and power reach the strip only through colour curves (the vitals blocks).
 
-## Record format (version 3, single source of truth)
+## Record format (version 4, single source of truth)
 
-Versions 1 and 2 were the multi-client formats; they are no longer decoded.
+Versions 1 and 2 were the multi-client formats; version 3 sent a zone id from a
+name table where version 4 sends the map id. None of them is decoded any more.
 An addon that still paints them is reported as `bad_header` (reinstall it).
 
 ### Sextets and blocks
@@ -74,7 +75,7 @@ code 1 = Lua error in the update (the message is printed once in chat),
 
 | Sextets | Field |
 |---|---|
-| 1 | record version: 3 |
+| 1 | record version: 4 |
 | 1 | record type: 1 = state, 2 = self-test |
 | 2 | frame counter, +1 per painted record, wraps at 4096 |
 | 2 | availability mask (bits below) |
@@ -95,7 +96,7 @@ then reports it as unset, never as zero.
 | 5 | spell usability |
 | 6 | target in range flag |
 | 7 | map position |
-| 8 | zone id |
+| 8 | map id |
 | 9 | facing |
 | 10 | free bag slots |
 | 11 | shapeshift form |
@@ -122,7 +123,7 @@ Level and the three flags have no bit: if one is secret it is written as
 | 2 | spell usable | bit *i* = spell *i* is usable now |
 | 3 | map x | `C_Map.GetPlayerMapPosition` x × 262143 |
 | 3 | map y | same |
-| 3 | zone id | from the zone name table in `Config.lua`, 0 = unknown |
+| 3 | map id | `C_Map.GetBestMapForUnit("player")`: the `uiMapID` that map x and y are relative to |
 | 2 | facing | radians / 2π × 4095 |
 | 1 | last UI error code | table below, 0 = none since login |
 | 1 | UI error sequence | +1 per UI error, wraps at 64 |

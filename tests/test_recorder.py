@@ -39,7 +39,7 @@ def player(**kw) -> PlayerState:
         ghost=False, power_pct=100, power_type="mana", casting=False, channeling=False,
         target=None, target_available=True, in_range=None, gcd_s=None,
         spells=(SpellState(name="Maul", cooldown_s=0.0, usable=True),),
-        map_x=0.5, map_y=0.25, zone_id=3, facing=1.0, ui_error=None, ui_error_seq=0,
+        map_x=0.5, map_y=0.25, map_id=3, facing=1.0, ui_error=None, ui_error_seq=0,
         free_bag_slots=None, mana_pct=100.0, form="caster",
     )
     return replace(base, **kw)

@@ -267,7 +267,6 @@ def load_addon(tmp_path: Path, selftest: bool = False, extra: str = "", curve_fu
         tmp_path,
         _bridge_cfg(curve_full_scale),
         interface=120005,
-        zones={"Elwynn Forest": 12},
         selftest=selftest,
     )
     rt = lupa.LuaRuntime(unpack_returned_tuples=True)
@@ -325,7 +324,7 @@ def test_round_trip_out_of_combat(tmp_path: Path) -> None:
     assert [s.cooldown_s for s in p.spells] == pytest.approx([6.9, 0.0, 0.9], abs=0.11)
     assert [s.usable for s in p.spells] == [True, False, True]
     assert p.map_x == pytest.approx(0.4321, abs=1e-5) and p.map_y == pytest.approx(0.8765, abs=1e-5)
-    assert p.zone_id == 12
+    assert p.map_id == 1429
     assert p.facing == pytest.approx(math.pi / 2, abs=2e-3)
     assert p.free_bag_slots == 20 and p.ui_error is None
 
@@ -469,11 +468,18 @@ def test_install_needs_interface_and_dir(tmp_path: Path) -> None:
 
 def test_config_lua_escapes_and_defaults() -> None:
     cfg = BridgeConfig(spells=['Wrath "of" \\ Tests'], gcd_spell=None)
-    text = install_addon.config_lua(cfg, {"Zone \"A\"": 3}, selftest=False)
+    text = install_addon.config_lua(cfg, selftest=False)
     rt = lupa.LuaRuntime()
     rt.execute(text)
     conf = rt.globals().QCB_Config
     assert conf.spells[1] == 'Wrath "of" \\ Tests'
     assert conf.range_spell == conf.spells[1]  # defaults to the first spell
-    assert conf.zones['Zone "A"'] == 3
+    assert conf.zones is None  # no zone table: the bridge sends the map id
     assert conf.gcd_spell is None
+
+
+def test_map_id_only_with_position(tmp_path: Path) -> None:
+    # In an instance the client gives no position: neither it nor the map id is sent.
+    rt = load_addon(tmp_path, extra="function C_Map.GetPlayerMapPosition(map, u) return nil end")
+    p = tick_and_decode(rt).player
+    assert p.map_x is None and p.map_y is None and p.map_id is None

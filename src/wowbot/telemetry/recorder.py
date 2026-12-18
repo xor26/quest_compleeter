@@ -64,6 +64,8 @@ def player_from_dict(d: dict[str, Any]) -> PlayerState:
     # Keys PlayerState no longer has (``client`` in older sessions) are dropped.
     known = {f.name for f in fields(PlayerState)}
     d = {k: v for k, v in d.items() if k in known}
+    # Sessions from before record v4 have zone_id (never a real id), no map_id.
+    d.setdefault("map_id", None)
     if d.get("target") is not None:
         d["target"] = TargetState(**d["target"])
     d["spells"] = tuple(SpellState(**s) for s in d.get("spells") or ())
@@ -115,9 +117,11 @@ class Recorder:
         writer: FrameWriter = write_jpeg,
         session_name: str | None = None,
         seed: int | None = None,
+        nav: dict[str, Any] | None = None,
     ) -> None:
         self.settings = settings
         self.seed = seed  # the brain's GCD-pad seed, for replay
+        self.nav = nav  # map scales and route at the start (Navigator.snapshot), for replay
         self.cfg = settings.telemetry
         self._writer = writer
         name = session_name or datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -153,6 +157,7 @@ class Recorder:
             "started": datetime.now().isoformat(timespec="seconds"),
             "scale": self.cfg.scale,
             "seed": self.seed,
+            "nav": self.nav,
             "settings": self.settings.model_dump(mode="json"),
         }
         (self.dir / "session.json").write_text(json.dumps(info, indent=2), encoding="utf-8")

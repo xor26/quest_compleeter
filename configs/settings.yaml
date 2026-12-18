@@ -98,6 +98,39 @@ combat:
     turn_step_ms: 250     # about 45 degrees; tune in game
     forward_step_ms: 500
     default_turn: left    # when no hostile nameplate is on screen
+    jump: space           # navigation's stuck recovery uses these too
+    back: s
+    strafe_left: null     # your strafe keys, if bound (Q and E are spells here)
+    strafe_right: null
+
+nav:
+  # Travel to a point or along a recorded route; needs bridge.enabled. Movement
+  # keys come from combat.movement. A looped route is a grind path (the combat
+  # loop Tabs for targets along it); a one-way route or a point only fights back.
+  enabled: false
+  route: null             # name of data/routes/<name>.json (tools/record_route.py)
+  goto: null              # or one point: [map id, x, y]; x, y = /qcb xy / 100
+  routes_dir: data/routes
+  scale_file: data/map_scale.json   # measured yards per map (tools/map_scale.py)
+  run_speed: 7.0          # yd/s; calibrate in caster or bear form, not slowed
+  turn_rate_deg: 180      # keyboard turn speed
+  map_aspect: 1.5         # map width / height, used until facing measures it
+  default_map_yd: 1500    # map width guess before calibration
+  arrival_yd: 3.0
+  waypoint_yd: 5.0
+  forward_hold_ms: 1000
+  facing_probe_ms: 1000   # walk this long to learn the facing when the bridge has none
+  resume_lookahead: 5     # after a fight: nearest of the next N waypoints
+  calibration:
+    hold_s: 3.0           # forward hold of one calibration move (~21 yd)
+    min_move_yd: 8.0      # less counts as blocked: turn ~90 degrees and retry
+    attempts: 3
+    turn_ms: 500
+  stuck:
+    window_s: 2.0         # stuck = less than min_move_yd in window_s with forward held
+    min_move_yd: 1.0
+    attempts: 5           # jump, strafe left/right, back and turn; then stop
+    step_ms: 700
 
 safety:
   dry_run: true           # --live flips this; live input starts PAUSED until pause_hotkey is pressed

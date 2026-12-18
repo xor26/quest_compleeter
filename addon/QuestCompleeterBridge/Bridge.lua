@@ -1,5 +1,5 @@
 -- QuestCompleeterBridge: the strip frame, record building and update loop.
--- Format: addon/README.md (record version 3).
+-- Format: addon/README.md (record version 4).
 
 local QCB = QCB
 local Read = QCB.Read
@@ -15,7 +15,7 @@ local VERSION_PREFIX = "12."
 -- Availability mask bits.
 local AV_POWER, AV_CASTING, AV_TARGET, AV_GCD = 1, 2, 4, 8
 local AV_SPELL_CD, AV_SPELL_USABLE, AV_RANGE, AV_POSITION = 16, 32, 64, 128
-local AV_ZONE, AV_FACING, AV_BAGS, AV_FORM = 256, 512, 1024, 2048
+local AV_MAP, AV_FACING, AV_BAGS, AV_FORM = 256, 512, 1024, 2048
 
 local ERR_LUA, ERR_WRONG_CLIENT, ERR_NO_CONFIG = 1, 2, 3
 
@@ -158,18 +158,13 @@ local function BuildState()
     end
     QCB.Put(p, usableBits, 2)
 
-    local x, y = Read.Position()
+    local x, y, map = Read.Position()
     if x ~= nil then
-        mask = mask + AV_POSITION
+        mask = mask + AV_POSITION + AV_MAP
     end
     QCB.Put(p, (x or 0) * 262143, 3)
     QCB.Put(p, (y or 0) * 262143, 3)
-
-    local zone = Read.Zone()
-    if zone ~= nil then
-        mask = mask + AV_ZONE
-    end
-    QCB.Put(p, zone or 0, 3)
+    QCB.Put(p, map or 0, 3)
 
     local facing = Read.Facing()
     if facing ~= nil then

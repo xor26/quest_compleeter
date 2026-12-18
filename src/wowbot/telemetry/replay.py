@@ -21,6 +21,8 @@ import numpy as np
 from ..brain.fsm import Brain
 from ..brain.state import GameState
 from ..config import Settings
+from ..nav.coords import MapScaleStore
+from ..nav.route import Route
 from ..perception.types import Target
 from .recorder import player_from_dict, target_from_dict
 
@@ -112,7 +114,12 @@ def replay_session(
     now = [0.0]
     # Same seed = same GCD pads as the live run, while the decisions stay the same.
     rng = random.Random(seed) if seed is not None else None
-    brain = Brain(settings, clock=lambda: now[0], rng=rng)
+    # Navigation: the map scales and route the session started with; a memory-only
+    # store, so a replay never writes the live scale cache.
+    nav = info.get("nav") or {}
+    route = Route.from_dict(nav["route"]) if nav.get("route") else None
+    brain = Brain(settings, clock=lambda: now[0], rng=rng,
+                  nav_store=MapScaleStore.from_dict(nav.get("scales")), nav_route=route)
     result = ReplayResult()
 
     for rec in read_decisions(session):

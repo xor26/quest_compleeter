@@ -1,4 +1,4 @@
-"""Bridge strip decoding (record version 3) with synthetic strips rendered by numpy."""
+"""Bridge strip decoding (record version 4) with synthetic strips rendered by numpy."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def put(out: list[int], value: int, width: int) -> None:
         out.append((int(value) >> (6 * k)) & 63)
 
 
-def header(record_type: int = 1, counter: int = 1, mask: int = ALL_AVAILABLE, version: int = 3):
+def header(record_type: int = 1, counter: int = 1, mask: int = ALL_AVAILABLE, version: int = 4):
     out: list[int] = []
     put(out, version, 1)
     put(out, record_type, 1)
@@ -42,7 +42,7 @@ def header(record_type: int = 1, counter: int = 1, mask: int = ALL_AVAILABLE, ve
 def state_payload(
     power_type=0, level=12, pflags=0b01001, tflags=0b10101, reaction=2, t_level=11, t_class=1,
     form=0, gcd=7, spell_count=3, cds=(0, 45, 1200), usable=0b101, map_x=0.4321, map_y=0.8765,
-    zone=12, facing=math.pi / 2, ui_error=2, ui_seq=5, bags=17,
+    map_id=12, facing=math.pi / 2, ui_error=2, ui_seq=5, bags=17,
 ):
     out: list[int] = []
     put(out, power_type, 1)
@@ -61,7 +61,7 @@ def state_payload(
     put(out, usable, 2)
     put(out, round(map_x * 262143), 3)
     put(out, round(map_y * 262143), 3)
-    put(out, zone, 3)
+    put(out, map_id, 3)
     put(out, round(facing / (2 * math.pi) * 4095), 2)
     put(out, ui_error, 1)
     put(out, ui_seq, 1)
@@ -101,7 +101,7 @@ def test_valid_strip_decodes_every_field() -> None:
     assert [s.cooldown_s for s in p.spells] == [0.0, 4.5, 120.0]
     assert [s.usable for s in p.spells] == [True, False, True]
     assert p.map_x == pytest.approx(0.4321, abs=1e-5) and p.map_y == pytest.approx(0.8765, abs=1e-5)
-    assert p.zone_id == 12 and p.facing == pytest.approx(math.pi / 2, abs=2e-3)
+    assert p.map_id == 12 and p.facing == pytest.approx(math.pi / 2, abs=2e-3)
     assert (p.ui_error, p.ui_error_seq, p.free_bag_slots) == ("out_of_range", 5, 17)
 
 
@@ -202,7 +202,7 @@ def test_selftest_pattern() -> None:
     assert decode_strip(render_strip(blocks, vitals=wrong_vital))[0].status == "selftest_bad"
 
 
-@pytest.mark.parametrize("version", [1, 2, 4])
+@pytest.mark.parametrize("version", [1, 2, 3, 5])
 def test_other_record_version_is_bad_header(version: int) -> None:
     reading = decode_strip(strip(version=version))[0]
     assert reading.status == "bad_header" and "reinstall" in reading.detail

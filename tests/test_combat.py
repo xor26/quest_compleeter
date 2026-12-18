@@ -39,7 +39,7 @@ def player(form: str | None = "caster", target: TargetState | None = None, **kw)
         counter=0, hp_pct=100.0, level=10, in_combat=False, dead=False,
         ghost=False, power_pct=100, power_type="mana", casting=False, channeling=False,
         target=target, target_available=True, in_range=None, gcd_s=None, spells=(),
-        map_x=None, map_y=None, zone_id=None, facing=None, ui_error=None, ui_error_seq=0,
+        map_x=None, map_y=None, map_id=None, facing=None, ui_error=None, ui_error_seq=0,
         free_bag_slots=None, mana_pct=100.0, form=form,
     )
     return replace(base, **kw)
@@ -497,7 +497,7 @@ def test_input_holds_movement_for_its_duration() -> None:
             self.cfg = ControlConfig()
             self.held = []
 
-        def hold(self, key, duration_ms, reason=""):
+        def hold(self, key, duration_ms, reason="", extend=False):
             self.held.append((key, duration_ms))
             return True
 

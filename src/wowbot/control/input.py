@@ -87,10 +87,17 @@ class InputController:
         else:
             hold = humanize.hold_ms(self.cfg.key_hold_ms[0], self.cfg.key_hold_ms[1],
                                     self.cfg.jitter_sigma)
-        return self.hold(action.key, hold, reason=getattr(action, "reason", ""))
+        return self.hold(action.key, hold, reason=getattr(action, "reason", ""),
+                         extend=getattr(action, "move", False))
 
-    def hold(self, key: str, duration_ms: float, reason: str = "") -> bool:
-        """Press ``key`` now and release it ``duration_ms`` later, without blocking."""
+    def hold(self, key: str, duration_ms: float, reason: str = "", extend: bool = False) -> bool:
+        """Press ``key`` now and release it ``duration_ms`` later, without blocking.
+
+        ``extend`` (movement holds): if ``key`` is already down, move its release
+        to ``duration_ms`` from now instead of skipping, so 0 releases it at once.
+        That sends no key event and does not count as an action. A 0 ms hold of a
+        key that is not down does nothing.
+        """
         if not self.safety.allows_input():
             log.debug("suppressed %r (%s)", key, reason)
             return False
@@ -102,7 +109,15 @@ class InputController:
             if self._closed:
                 return False
             if key in self._held:
-                log.debug("%r already held; press skipped", key)
+                if not extend:
+                    log.debug("%r already held; press skipped", key)
+                    return False
+                deadline = self._clock() + duration_ms / 1000.0
+                self._held[key] = deadline
+                heapq.heappush(self._deadlines, (deadline, key))
+                self._lock.notify()
+                return True
+            if extend and duration_ms <= 0:
                 return False
             # Re-check under the lock: a kill on another thread between the
             # first check and here must win.

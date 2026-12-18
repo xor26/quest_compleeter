@@ -1,6 +1,6 @@
 """Decode the QuestCompleeterBridge addon strip into a typed player state.
 
-The format is specified in ``addon/README.md`` (record version 3, painted by
+The format is specified in ``addon/README.md`` (record version 4, painted by
 the modern 12.x client). In short: a row of square blocks at the top-left of
 the screen; each block's R, G, B carry three 6-bit sextets; blocks 0-1 are
 magic, then a 6-sextet header, a 54-sextet payload and a per-channel checksum
@@ -24,7 +24,7 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-RECORD_VERSION = 3
+RECORD_VERSION = 4
 HEADER_LEN = 6
 PAYLOAD_LEN = 54
 BODY_BLOCKS = (HEADER_LEN + PAYLOAD_LEN) // 3  # 20
@@ -47,7 +47,7 @@ MAGIC1_ERROR = (63, 63, 0)
 # Availability mask bits.
 AV_POWER, AV_CASTING, AV_TARGET, AV_GCD = 1, 2, 4, 8
 AV_SPELL_CD, AV_SPELL_USABLE, AV_RANGE, AV_POSITION = 16, 32, 64, 128
-AV_ZONE, AV_FACING, AV_BAGS, AV_FORM = 256, 512, 1024, 2048
+AV_MAP, AV_FACING, AV_BAGS, AV_FORM = 256, 512, 1024, 2048
 
 ADDON_ERRORS = {1: "lua error", 2: "not a 12.x client", 3: "no config"}
 UI_ERRORS = {
@@ -131,7 +131,7 @@ class PlayerState:
     spells: tuple[SpellState, ...]
     map_x: float | None
     map_y: float | None
-    zone_id: int | None  # 0 = zone not in the addon's table
+    map_id: int | None  # uiMapID that map_x / map_y are relative to
     facing: float | None  # radians, 0..2*pi
     ui_error: str | None  # last UI error since login, None = none yet
     ui_error_seq: int
@@ -344,7 +344,7 @@ def _decode_state(
     usable_bits = cur.take(2)
     map_x = cur.take(3)
     map_y = cur.take(3)
-    zone = cur.take(3)
+    map_id = cur.take(3)
     facing = cur.take(2)
     ui_error = cur.take(1)
     ui_seq = cur.take(1)
@@ -390,7 +390,7 @@ def _decode_state(
         spells=spells,
         map_x=map_x / 262143.0 if has(AV_POSITION) else None,
         map_y=map_y / 262143.0 if has(AV_POSITION) else None,
-        zone_id=zone if has(AV_ZONE) else None,
+        map_id=map_id if has(AV_MAP) else None,
         facing=facing / 4095.0 * 2 * math.pi if has(AV_FACING) else None,
         ui_error=UI_ERRORS.get(ui_error, "other") if ui_error else None,
         ui_error_seq=ui_seq,
@@ -584,7 +584,7 @@ def hud_text(reading: BridgeReading | None) -> str:
     if p.target is not None:
         parts.append(f"tgt {_pct(p.target.hp_pct)}" + (" dead" if p.target.dead else ""))
     if p.map_x is not None and p.map_y is not None:
-        parts.append(f"xy {p.map_x * 100:.1f},{p.map_y * 100:.1f} z{p.zone_id}")
+        parts.append(f"xy {p.map_x * 100:.1f},{p.map_y * 100:.1f} m{p.map_id}")
     if p.in_combat:
         parts.append("COMBAT")
     return "  ".join(parts)

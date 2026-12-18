@@ -106,7 +106,11 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
         PreviewWindow(max_width=cfg.preview.max_width, fps=cfg.preview.fps) if preview else None
     )
 
-    recorder = Recorder(cfg, seed=seed).start() if cfg.telemetry.enabled else None
+    recorder = (
+        Recorder(cfg, seed=seed, nav=brain.nav.snapshot() if brain.nav else None).start()
+        if cfg.telemetry.enabled
+        else None
+    )
 
     grabber.start()
     safety.start()  # runtime and stale-capture clocks count from here

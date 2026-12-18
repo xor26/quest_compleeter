@@ -47,15 +47,15 @@ The record SHALL carry an availability mask, and a field that cannot be provided
 The bot SHALL locate the strip in captured frames, verify its magic, record version and checksum, and decode it into a typed player state attached to the game state for that frame.
 
 #### Scenario: Valid strip
-- **WHEN** a frame contains a version 3 strip with a valid checksum
-- **THEN** the game state carries every available field: player health, mana and current power, combat flag, form, target state, cooldowns, in-range flag, position, zone and facing
+- **WHEN** a frame contains a strip of the current record version (4 since `add-navigation`) with a valid checksum
+- **THEN** the game state carries every available field: player health, mana and current power, combat flag, form, target state, cooldowns, in-range flag, position, map id and facing
 
 #### Scenario: Corrupt or missing strip
 - **WHEN** the magic block is missing or the checksum does not match
 - **THEN** the game state's player state is unset for that frame, and no previously decoded values are reused
 
 #### Scenario: Old addon
-- **WHEN** the strip carries a record version other than 3
+- **WHEN** the strip carries a record version other than the current one
 - **THEN** the reading is reported as a bad header and no player state is decoded
 
 ### Requirement: Curve-coloured vitals
