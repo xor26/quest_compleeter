@@ -171,7 +171,7 @@ The 59 sextets of the v1 state payload, then:
 In v2 the v1 fields **player HP %**, **player power %** and **target HP %**
 are reserved and written as 0: those values come from the vitals blocks. The
 power type sextet stays and says what vitals slot 2 holds. Known form ids
-(confirm in game): 1 cat, 3 travel, 4 aquatic, 5 bear, 27 and 29 flight,
+(confirm in game): 1 cat, 3 travel, 4 aquatic, 5 bear (8 Dire Bear, also read as bear), 27 and 29 flight,
 31 moonkin, 36 treant.
 
 Any other v1 field that is a secret value on this client is reported

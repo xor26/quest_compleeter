@@ -57,6 +57,26 @@ control:
   gcd_ms: 1500
   jitter_sigma: 0.25      # log-normal sigma for human-like timing
 
+combat:
+  # Bear-only druid loop: Tab -> bear form -> Faerie Fire -> Maul until dead ->
+  # out of combat below heal_below_hp: caster form -> Rejuvenation -> Regrowth.
+  # Needs bridge.enabled: true. false = the old rotation key cycle above.
+  enabled: false
+  keys:
+    bear_form: "9"        # toggles; pressed in bear form it returns to caster
+    faerie_fire: x
+    maul: "1"
+    rejuvenation: q
+    regrowth: e
+    clear_target: escape
+  heal_below_hp: 70
+  tab_needs_plate: true   # press Tab only while a hostile nameplate is visible
+  regrowth_cast_ms: 2000
+  form_timeout_s: 3
+  fight_timeout_s: 60
+  after_fight_s: 4        # combat must drop within this after a kill, else fight on
+  heal_timeout_s: 10
+
 safety:
   dry_run: true           # --live flips this; live input starts PAUSED until pause_hotkey is pressed
   kill_hotkey: f12        # global: release all keys, stop input, exit

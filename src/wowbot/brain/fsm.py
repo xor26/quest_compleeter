@@ -1,7 +1,7 @@
-"""Finite state machine: Idle -> Acquire -> InRange -> Cast -> GCDWait.
+"""Brain: the bear-only combat loop when ``combat.enabled``, else the old key cycle.
 
-Every state needs a timeout/fallback in the real implementation; this scaffold
-only wires the shape.
+The old cycle (Idle -> Cast -> GCDWait while a hostile plate is visible) stays
+for ``combat.enabled: false``; the combat loop lives in ``combat.py``.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import logging
 from enum import Enum
 
 from ..config import Settings
+from .combat import CombatBrain, Phase
 from .policy import Action, RotationPolicy
 from .state import GameState
 
@@ -27,10 +28,18 @@ class State(str, Enum):
 class Brain:
     def __init__(self, cfg: Settings) -> None:
         self.cfg = cfg
-        self.state = State.IDLE
+        self.state: State | Phase = State.IDLE
         self.policy = RotationPolicy(cfg.control)
+        self.combat = CombatBrain(cfg) if cfg.combat.enabled else None
+        if self.combat is not None:
+            self.state = self.combat.state
 
     def tick(self, gs: GameState) -> Action | None:
+        if self.combat is not None:
+            action = self.combat.tick(gs)
+            self.state = self.combat.state
+            gs.gcd_ready_at = self.combat.ready_at
+            return action
         # TODO(openspec): implement range/target-selection transitions + timeouts.
         hostile = [t for t in gs.targets if t.reaction == "hostile"] if gs.targets else []
         if not hostile:

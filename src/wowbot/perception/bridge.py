@@ -80,6 +80,7 @@ FORMS = {
     3: "travel",
     4: "aquatic",
     5: "bear",
+    8: "bear",  # Dire Bear Form on clients that keep the old id
     27: "flight",
     29: "flight",
     31: "moonkin",

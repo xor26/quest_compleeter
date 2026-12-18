@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class CaptureConfig(BaseModel):
@@ -100,6 +100,33 @@ class ControlConfig(BaseModel):
     jitter_sigma: float = 0.25
 
 
+class CombatKeys(BaseModel):
+    bear_form: str = "9"  # toggles: pressed in bear form it returns to caster
+    faerie_fire: str = "x"
+    maul: str = "1"
+    rejuvenation: str = "q"
+    regrowth: str = "e"
+    clear_target: str = "escape"
+
+
+class CombatConfig(BaseModel):
+    """Bear-only druid loop (openspec change add-combat-loop, iteration 1)."""
+
+    # False keeps the old key cycle (control.keybinds.rotation). True needs the bridge.
+    enabled: bool = False
+    keys: CombatKeys = Field(default_factory=CombatKeys)
+    # Out of combat after a fight, heal (caster form, Rejuvenation, Regrowth) below this.
+    heal_below_hp: float = Field(default=70, gt=0, le=100)
+    # Press Tab only while a hostile nameplate is visible.
+    tab_needs_plate: bool = True
+    regrowth_cast_ms: int = Field(default=2000, ge=0)
+    form_timeout_s: float = Field(default=3.0, gt=0)
+    fight_timeout_s: float = Field(default=60.0, gt=0)
+    # After a kill: wait this long for combat to drop (else another mob is on us).
+    after_fight_s: float = Field(default=4.0, gt=0)
+    heal_timeout_s: float = Field(default=10.0, gt=0)
+
+
 class SafetyConfig(BaseModel):
     dry_run: bool = True
     # Global hotkeys, heard even while the game has focus. Names are pynput
@@ -185,6 +212,13 @@ class Settings(BaseModel):
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     wow: WowConfig = Field(default_factory=WowConfig)
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
+    combat: CombatConfig = Field(default_factory=CombatConfig)
+
+    @model_validator(mode="after")
+    def _combat_needs_bridge(self) -> Settings:
+        if self.combat.enabled and not self.bridge.enabled:
+            raise ValueError("combat.enabled needs bridge.enabled: the loop reads the game state from the bridge")
+        return self
 
 
 def load_config(path: str | Path = "configs/settings.yaml") -> Settings:

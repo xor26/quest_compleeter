@@ -2,30 +2,38 @@
 
 ## Why
 
-The brain today is a placeholder: if any hostile plate is visible it cycles keys `1, 2, 3` once per GCD, in dry-run. It doesn't know whether a target is selected, alive, in range or in front of the player, whether a spell is off cooldown, or whether the player is about to die. With the bridge (`add-addon-state-bridge`) and the safety controls (`add-safety-controls`) in place, the bot can run a real, live single-target combat loop on the operator's server.
+The brain today is a placeholder: if any hostile plate is visible it cycles keys `1, 2, 3` once per GCD, in dry-run. It doesn't know whether a target is selected, alive or dead, what form the druid is in, or how much health is left. The bridge now reports all of that on every client, including the operator's modern 12.x server (`add-modern-client-vitals`: HP, mana, power, form, target HP). The operator plays a druid and wants a first, simple combat loop that runs live.
 
 ## What Changes
 
-- **Full FSM** in `brain/fsm.py`: `IDLE → ACQUIRE → APPROACH → ENGAGE → LOOT → REST`, each state with a timeout and a fallback, driven by the bridge state; CV plates are used to choose and face targets.
-- **Targeting**: the target key (`Tab`) selects the nearest enemy; the bridge confirms that the target is hostile, alive and not tapped by someone else. Friendly or neutral targets are cleared.
-- **Facing and range**: when the bridge reports "target not in front" or out of range, turn toward the target's plate (horizontal screen offset → turn-key hold time) and move forward until in range.
-- **Priority rotation**: `control.rotation` becomes a priority list of `{key, spell, when}` entries (`when`: target HP below/above, player power above, not on cooldown, …). The first usable entry fires when the GCD is ready. The plain key list stays supported.
-- **Rest and survival**: below `combat.rest_hp`/`rest_mana` out of combat, press the eat/drink key and wait; below `combat.emergency_hp` in combat, use the configured emergency key.
-- **Loot**: after a kill, interact with the corpse (autoloot on) within a timeout.
-- **Live input** goes through the existing `InputController` and is allowed only when `--live` is given, the safety controls are armed and the bridge is online.
+First iteration: **bear-only druid loop**, one mob at a time. The operator gave the sequence and the keys:
+
+1. **Find a target**: press `Tab` until the bridge reports a hostile, alive target that no one else has tapped. Clear (`Escape`) any other target.
+2. **Bear form**: `9`, unless the bridge already reports bear form.
+3. **Faerie Fire**: `X`, once. This pulls the mob.
+4. **Fight**: `1` (Maul) once per GCD until the target is dead.
+5. **Check health** once out of combat: if HP is below 70 %, go to caster form (`9` again), cast Rejuvenation (`Q`) and Regrowth (`E`, waits out its cast).
+6. Repeat from 1.
+
+- New `brain/combat.py`: the state machine for this sequence, driven by the bridge state, with an injectable clock and timeouts for the form change, the fight, the post-fight wait and the heal.
+- `combat.*` config with the keys and thresholds above; `combat.enabled` switches the brain from the old key cycle to this loop and requires `bridge.enabled`.
+- No input at all while the bridge has no reading for the frame (offline, damaged strip) or while the player is dead.
+- Live input still goes through the existing `InputController` and safety controls (`--live`, F11 arm, F12 kill, rate limits).
+
+Deferred to later iterations (kept in tasks.md): walking to the target and turning to face it, looting, a configurable priority rotation, an in-combat emergency heal, eating and drinking.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `combat`: finding, engaging, killing and looting a single target, plus resting.
+- `combat`: the bear-only druid loop: target, shapeshift, pull, fight, heal, repeat.
 
 ### Modified Capabilities
 
-- `rotation`: priority entries with conditions alongside the plain key cycle.
+- `rotation`: the old key cycle and its hostile-plate rule apply only while `combat.enabled` is false.
 
 ## Impact
 
-- **Code**: `brain/fsm.py`, `brain/policy.py`, `brain/state.py`, `config.py`/`settings.yaml` (`combat.*`, richer `control.rotation`), `control/input.py` (turn/move holds), tests with scripted bridge states.
-- **Depends on**: `add-safety-controls`, `add-addon-state-bridge`. Recommended: `add-session-recorder` (to replay fights), `optimize-detection-throughput`.
-- **Out of scope**: multiple adds handling beyond "finish current target, then next", PvP, group play, class-specific rotations beyond config.
+- **Code**: new `brain/combat.py`; `brain/fsm.py` delegates to it; `config.py` and `settings.yaml` (`combat.*`); tests with scripted `PlayerState` sequences.
+- **Depends on**: `add-addon-state-bridge` (archived), `add-modern-client-vitals` (form and vitals on the modern client), `add-safety-controls`.
+- **Out of scope**: several mobs at once beyond "finish the current one, then take the next", PvP, groups, other classes.
