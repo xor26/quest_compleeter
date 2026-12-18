@@ -28,14 +28,20 @@ def put(out: list[int], value: int, width: int) -> None:
         out.append((int(value) >> (6 * k)) & 63)
 
 
-def header(client: int = 3, record_type: int = 1, counter: int = 1, mask: int = ALL_AVAILABLE):
+def header(
+    client: int = 3,
+    record_type: int = 1,
+    counter: int = 1,
+    mask: int = ALL_AVAILABLE,
+    version: int = 1,
+):
     out: list[int] = []
-    put(out, 1, 1)
+    put(out, version, 1)
     put(out, client, 1)
     put(out, record_type, 1)
     put(out, counter, 3)
     put(out, mask, 2)
-    put(out, br.PAYLOAD_LEN, 2)
+    put(out, br.PAYLOAD_LENS[version], 2)
     return out
 
 
@@ -185,7 +191,7 @@ def test_selftest_pattern() -> None:
 
 def test_bad_header_version() -> None:
     head = header()
-    head[0] = 2
+    head[0] = 3  # 1 and 2 are known record versions
     assert decode_strip(render_strip(encode_body(head, state_payload())))[0].status == "bad_header"
 
 
@@ -273,3 +279,143 @@ def test_bridge_config_rejects_bad_values(tmp_path) -> None:
 def test_shipped_settings_load() -> None:
     s = load_config("configs/settings.yaml")
     assert s.bridge.enabled is False and s.wow.client in ("vanilla", "tbc", "wotlk")
+
+
+# -- record v2 (modern client) ------------------------------------------------------------
+
+
+def strip_v2(
+    vitals=(87.0, 40.0, 40.0, 55.0),
+    form: int = 0,
+    power_type: int = 0,
+    mask: int = ALL_AVAILABLE,
+    tflags: int = 0b10101,
+    vitals_px=None,
+    **kw,
+) -> np.ndarray:
+    payload = state_payload(hp=0, power=0, t_hp=0, power_type=power_type, tflags=tflags, **kw)
+    put(payload, form, 1)
+    put(payload, 0, 2)
+    head = header(client=4, mask=mask, version=2)
+    px = vitals_px or [br.vital_pixel(v, i) for i, v in enumerate(vitals)]
+    return render_strip(encode_body(head, payload), vitals=px)
+
+
+def test_v2_decodes_vitals_and_record() -> None:
+    reading, _ = decode_strip(strip_v2(), spell_names=["Fireball", "Frost Nova", "Blink"])
+    assert reading.status == "ok", reading.detail
+    p = reading.player
+    assert p.client == "modern" and p.form == "caster" and p.power_type == "mana"
+    assert p.hp_pct == pytest.approx(87, abs=0.4)
+    assert p.mana_pct == pytest.approx(40, abs=0.4)
+    assert p.power_pct == pytest.approx(40, abs=0.4)
+    assert p.target is not None and p.target.hp_pct == pytest.approx(55, abs=0.4)
+    assert p.level == 12 and p.zone_id == 12 and p.free_bag_slots == 17
+    assert [s.cooldown_s for s in p.spells] == [0.0, 4.5, 120.0]
+
+
+@pytest.mark.parametrize(
+    ("form", "power_type", "name", "ptype"),
+    [(1, 3, "cat", "energy"), (5, 1, "bear", "rage"), (31, 8, "moonkin", "lunar_power")],
+)
+def test_v2_druid_forms(form: int, power_type: int, name: str, ptype: str) -> None:
+    p = decode_strip(strip_v2(vitals=(100.0, 62.0, 75.0, 10.0), form=form,
+                              power_type=power_type))[0].player
+    assert (p.form, p.power_type) == (name, ptype)
+    assert p.power_pct == pytest.approx(75, abs=0.4)
+    assert p.mana_pct == pytest.approx(62, abs=0.4)
+    assert p.hp_pct == 100.0
+
+
+def test_v2_form_codes() -> None:
+    assert decode_strip(strip_v2(form=62))[0].player.form == "other"
+    assert decode_strip(strip_v2(form=63))[0].player.form is None
+    assert decode_strip(strip_v2(form=40))[0].player.form == "other"
+
+
+def test_v2_no_target_paints_black() -> None:
+    p = decode_strip(strip_v2(vitals=(87.0, 40.0, 40.0, None), tflags=0))[0].player
+    assert p.target is None and p.target_available
+
+
+@pytest.mark.parametrize("slot", range(4))
+def test_v2_damaged_vitals_block_is_unset(slot: int) -> None:
+    px = [br.vital_pixel(v, i) for i, v in enumerate((87.0, 40.0, 40.0, 55.0))]
+    px[slot] = [200, 200, br.VITAL_MARKERS[slot]]  # complement broken
+    p = decode_strip(strip_v2(vitals_px=px))[0].player
+    values = [p.hp_pct, p.mana_pct, p.power_pct, p.target.hp_pct]
+    assert values[slot] is None
+    assert all(v is not None for i, v in enumerate(values) if i != slot)
+
+
+def test_v2_wrong_marker_is_unset() -> None:
+    px = [br.vital_pixel(v, i) for i, v in enumerate((87.0, 40.0, 40.0, 55.0))]
+    px[0] = br.vital_pixel(87.0, 1)  # slot 1's marker in slot 0
+    assert decode_strip(strip_v2(vitals_px=px))[0].player.hp_pct is None
+
+
+@pytest.mark.parametrize("shift", [-2, 2])
+def test_v2_colour_shift_of_two_still_decodes(shift: int) -> None:
+    # Vitals only: the record's sextets tolerate +-1 (checksum), the vitals +-2.
+    frame = strip_v2()
+    vit = frame[:4, 27 * 4 :, :3].astype(np.int16) + shift
+    frame[:4, 27 * 4 :, :3] = np.clip(vit, 0, 255)
+    p = decode_strip(frame)[0].player
+    assert p.hp_pct == pytest.approx(87, abs=1.0)
+    assert p.target.hp_pct == pytest.approx(55, abs=1.0)
+
+
+def test_v2_colour_shift_of_five_is_caught_not_misread() -> None:
+    frame = strip_v2()
+    frame[:4, 27 * 4 :, :3] = np.clip(frame[:4, 27 * 4 :, :3].astype(np.int16) + 5, 0, 255)
+    p = decode_strip(frame)[0].player
+    assert (p.hp_pct, p.mana_pct, p.power_pct, p.target.hp_pct) == (None, None, None, None)
+
+
+def test_v2_vitals_full_range() -> None:
+    for value in (0.0, 0.4, 33.3, 99.6, 100.0):
+        p = decode_strip(strip_v2(vitals=(value, value, value, value)))[0].player
+        assert p.hp_pct == pytest.approx(value, abs=0.25)
+
+
+def test_v2_strip_cut_off_by_frame_edge() -> None:
+    frame = strip_v2()[:, : 29 * 4]  # record fits, vitals do not
+    assert decode_strip(frame)[0].status == "missing"
+
+
+def test_v2_selftest() -> None:
+    head = header(client=4, record_type=62, mask=0, version=2)
+    body = encode_body(head, selftest_payload(br.PAYLOAD_LEN_V2))
+    good = [br.vital_pixel(v, i) for i, v in enumerate(br.VITALS_SELFTEST)]
+    assert decode_strip(render_strip(body, vitals=good))[0].status == "selftest_ok"
+    bad = list(good)
+    bad[2] = br.vital_pixel(50.0, 2)
+    assert decode_strip(render_strip(body, vitals=bad))[0].status == "selftest_bad"
+
+
+def test_v2_reader_and_hud() -> None:
+    reader = BridgeReader(client="modern")
+    reading = reader.read(strip_v2(form=1, power_type=3, vitals=(87.0, 40.0, 75.0, 55.0)), 0.0)
+    assert reading.status == "ok" and reading.online
+    text = hud_text(reading)
+    assert "hp 87.1%" in text and "cat" in text and "mana 40" in text and "energy 74.9%" in text
+    other = BridgeReader(client="wotlk").read(strip_v2(), 0.0)
+    assert other.status == "wrong_client"
+
+
+def test_v1_strip_still_decodes_next_to_v2_code() -> None:
+    p = decode_strip(strip())[0].player
+    assert p.hp_pct == 87 and p.mana_pct == 40 and p.form is None
+    assert decode_strip(strip(power_type=3))[0].player.mana_pct is None
+
+
+def test_v2_decode_cost_under_one_ms() -> None:
+    reader = BridgeReader(client="modern")
+    frame = np.full((1440, 3440, 4), 40, dtype=np.uint8)
+    frame[:200, :400] = strip_v2()
+    reader.read(frame, 0.0)
+    n = 200
+    start = time.perf_counter()
+    for i in range(n):
+        reader.read(frame, 0.001 * i)
+    assert (time.perf_counter() - start) / n * 1000 < 1.0

@@ -100,7 +100,7 @@ python tools/validate_model.py                            # best.pt metrics + ov
 python tools/replay.py                                    # offline replay harness
 python tools/export_model.py                              # best.pt -> ONNX / OpenVINO
 python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency under CPU load
-python tools/install_addon.py --client wotlk --addons-dir <AddOns>  # bridge addon (vanilla|tbc|wotlk)
+python tools/install_addon.py --client wotlk --addons-dir <AddOns>  # bridge addon (vanilla|tbc|wotlk|modern)
 ```
 
 ## Bridge addon
@@ -108,7 +108,9 @@ python tools/install_addon.py --client wotlk --addons-dir <AddOns>  # bridge add
 `addon/QuestCompleeterBridge` paints the player's state (HP, power, target,
 cooldowns, range, map position, zone, facing, last UI error) into a 104 px
 strip at the top-left of the screen; the bot decodes it every frame. It
-supports the 1.12.1, 2.4.3 and 3.3.5a clients. Install it per client with
+supports the 1.12.1, 2.4.3 and 3.3.5a clients, and a modern 12.x client
+(`modern`), where HP and power are secret to addons: there the addon paints
+HP, mana, current power and target HP as colour-curve blocks (124 px strip). Install it per client with
 `tools/install_addon.py`, set `wow.client` and `bridge.enabled: true`, and
 check `/qcb selftest` in game: the HUD shows `SELFTEST OK`. Full setup,
 in-game check, API and troubleshooting: `docs/bridge.md`. Strip format:
@@ -122,7 +124,8 @@ in-game check, API and troubleshooting: `docs/bridge.md`. Strip format:
 
 ## Safety / scope
 
-- Target game: **World of Warcraft: Forever** (official Blizzard release, level 60).
+- Target: the operator's **own servers** only, with the 1.12.1, 2.4.3 and 3.3.5a clients
+  and a modern 12.x client on a private server. Blizzard's official servers are out of scope.
 - `safety.dry_run` defaults to **true**. `--live` sends real keypresses (SendInput),
   so only use it where automation is allowed.
 - Live input starts **paused**; the operator arms it with `safety.pause_hotkey` (F11)
