@@ -29,9 +29,11 @@ class RotationPolicy:
         self,
         cfg: ControlConfig,
         clock: Callable[[], float] = time.perf_counter,
+        rng: random.Random | None = None,
     ) -> None:
         self.cfg = cfg
         self._clock = clock
+        self._rng = rng or random.Random()
         self._index = 0
         self._ready_at = 0.0
 
@@ -57,5 +59,5 @@ class RotationPolicy:
         self._index += 1  # advance only on a real emission, never while gated
         # Uniform pad within 10% of the GCD: a log-normal around gcd_ms would
         # land half its samples before the cooldown and clip the keypress.
-        self._ready_at = now + (self.cfg.gcd_ms / 1000.0) * (1.0 + random.random() * 0.1)
+        self._ready_at = now + (self.cfg.gcd_ms / 1000.0) * (1.0 + self._rng.random() * 0.1)
         return Action(key=key, hold_ms=self.cfg.key_hold_ms[0], reason="rotation")

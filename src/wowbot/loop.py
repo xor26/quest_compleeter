@@ -11,6 +11,7 @@ close the window to stop the bot.
 from __future__ import annotations
 
 import logging
+import random
 import time
 
 from .brain.fsm import Brain
@@ -26,6 +27,7 @@ from .perception.classify import Classifier
 from .perception.detector import make_detector
 from .preview import PreviewWindow
 from .telemetry.metrics import LatencyTracker
+from .telemetry.recorder import Recorder
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +83,9 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
         # first frames where it would stall the loop for ~1.7 s.
         log.info("warming up OCR engine ...")
         classifier.warmup()
-    brain = Brain(cfg)
+    # The seed of the GCD pads goes into the recording, so a replay gets the same pads.
+    seed = random.randrange(2**32)
+    brain = Brain(cfg, rng=random.Random(seed))
     controller = InputController(
         cfg.control,
         safety,
@@ -103,6 +107,8 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
     window = (
         PreviewWindow(max_width=cfg.preview.max_width, fps=cfg.preview.fps) if preview else None
     )
+
+    recorder = Recorder(cfg, seed=seed).start() if cfg.telemetry.enabled else None
 
     grabber.start()
     safety.start()  # runtime and stale-capture clocks count from here
@@ -159,11 +165,21 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                 targets=list(targets),
                 player=reading.player if reading is not None else None,
             )
+            decided_at = time.perf_counter()
             action = brain.tick(state)
             if action is not None:
                 controller.perform(action)
             t3 = time.perf_counter()
             stages["decide"] = (t3 - t2) * 1000.0
+            if recorder is not None:
+                # Queues only; the stage timing shows if that ever costs anything.
+                recorder.record(
+                    ts=ts, clock=decided_at, frame=image, targets=targets, reading=reading,
+                    state=brain.state.value, action=action, stages=stages,
+                )
+                t_rec = time.perf_counter()
+                stages["record"] = (t_rec - t3) * 1000.0
+                t3 = t_rec
 
             if window is not None:
                 hud = [
@@ -196,6 +212,8 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
             log.info("stopped: %s", safety.stop_reason)
         grabber.stop()
         classifier.close()
+        if recorder is not None:
+            recorder.close()
         if window is not None:
             window.close()
         metrics.log_summary()

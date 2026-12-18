@@ -198,8 +198,18 @@ class BridgeConfig(BaseModel):
 
 
 class TelemetryConfig(BaseModel):
+    """Session recorder (openspec change add-session-recorder)."""
+
     enabled: bool = True
     dir: str = "data/telemetry"
+    # Frames saved per second; a tick with an action always saves its frame.
+    frame_hz: float = Field(default=2.0, gt=0)
+    # Frames stop (decisions continue) once a session's JPEGs reach this size.
+    max_session_mb: float = Field(default=500, gt=0)
+    jpeg_quality: int = Field(default=80, ge=1, le=100)
+    scale: float = Field(default=0.5, gt=0, le=1)  # saved frame size vs the captured one
+    # Frames waiting for the writer; more are dropped (and counted), never waited for.
+    max_pending_frames: int = Field(default=8, gt=0)
 
 
 class Settings(BaseModel):
