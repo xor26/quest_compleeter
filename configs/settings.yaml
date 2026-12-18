@@ -86,8 +86,15 @@ safety:
   stale_capture_s: 5      # live: stop if no new frame arrives for this long
 
 telemetry:
+  # Session recorder: data/telemetry/<session>/ with frames, decisions.jsonl,
+  # session.json and summary.json. Replay: python tools/replay.py --session <dir>
   enabled: true
   dir: data/telemetry
+  frame_hz: 2             # saved frames per second; ticks with an action always save theirs
+  max_session_mb: 500     # frames stop at this size, decisions continue
+  jpeg_quality: 80
+  scale: 0.5              # saved frame size relative to the captured frame
+  max_pending_frames: 8   # frames queued for the writer; more are dropped, never waited for
 
 preview:
   fps: 15                 # repaint cap; window events are still polled every frame

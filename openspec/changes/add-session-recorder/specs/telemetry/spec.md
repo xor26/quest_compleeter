@@ -24,8 +24,26 @@ The recorder SHALL stop writing frames once a session reaches `telemetry.max_ses
 - **THEN** no further frames are written and decision records continue
 
 ### Requirement: Session replay
-`tools/replay.py` SHALL re-run perception and the brain over a recorded session and report each tick where the replayed decision differs from the recorded one.
+`tools/replay.py --session` SHALL re-run the brain over a recorded session, fed each tick's recorded targets and bridge reading at the recorded clock time, and SHALL report every recorded action with no replayed action of the same key within `--tolerance` seconds, and every replayed action with no recorded match.
 
 #### Scenario: Behaviour change detected
 - **WHEN** a session recorded before a rotation change is replayed after it
 - **THEN** the tool lists the ticks whose actions differ
+
+#### Scenario: Same code, same decisions
+- **WHEN** a session is replayed with the code and settings it was recorded with
+- **THEN** the tool reports no differences, even though the GCD pad is random
+
+### Requirement: Perception replay
+With `--perception`, `tools/replay.py` SHALL re-run the detector and reaction classifier on the saved frames, give the brain those targets on those ticks, and report the frames whose hostile-target count differs from the recording.
+
+#### Scenario: Detector change
+- **WHEN** a session is replayed with `--perception` after a detector change that misses a plate
+- **THEN** the tool lists that frame with the recorded and replayed hostile counts
+
+### Requirement: Bridge reading in the record
+Each decision record SHALL contain the bridge status and the decoded player state of that tick (or none), so a replay can feed the brain the same game state without the strip.
+
+#### Scenario: Bridge offline tick
+- **WHEN** the bridge had no reading on a tick
+- **THEN** the record holds the status and no player state, and the replayed brain sees no reading on that tick

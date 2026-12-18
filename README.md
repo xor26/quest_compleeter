@@ -97,11 +97,26 @@ logged when the bot stops.
 python tools/collect_data.py --minutes 1 --interval 0.5   # capture frames + manifest (1280x544, into frames/source/)
 python tools/resize_frames.py                             # re-size existing frames/ to 1280x544
 python tools/validate_model.py                            # best.pt metrics + overlay review (val_review.html)
-python tools/replay.py                                    # offline replay harness
+python tools/replay.py --frames data/frames               # re-run the detector over saved frames
+python tools/replay.py --session data/telemetry/<session> # re-run the brain over a recorded session, list changed actions
 python tools/export_model.py                              # best.pt -> ONNX / OpenVINO
 python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency under CPU load
 python tools/install_addon.py --client wotlk --addons-dir <AddOns>  # bridge addon (vanilla|tbc|wotlk|modern)
 ```
+
+## Session recordings
+
+With `telemetry.enabled` (the default) every run writes
+`data/telemetry/<YYYYmmdd-HHMMSS>/`: downscaled JPEG frames (2 per second,
+plus every frame that led to a key press), `decisions.jsonl` (one line per
+loop tick: plates, the decoded bridge state, the brain's state, the key and
+why), `session.json` and `summary.json`. Frames stop at
+`telemetry.max_session_mb` (500 MB, roughly 15-25 minutes); decisions go on.
+If the disk can't keep up, frames are dropped rather than slowing the bot.
+To debug a bad run, send the session folder. `tools/replay.py --session`
+re-runs the brain over it and lists where its key presses differ (add
+`--perception` to re-run the detector on the saved frames). Old sessions are
+not deleted automatically.
 
 ## Bridge addon
 

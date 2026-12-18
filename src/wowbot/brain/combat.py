@@ -42,8 +42,14 @@ def valid_target(t: TargetState | None) -> bool:
 
 
 class CombatBrain:
-    def __init__(self, cfg: Settings, clock: Callable[[], float] = time.perf_counter) -> None:
+    def __init__(
+        self,
+        cfg: Settings,
+        clock: Callable[[], float] = time.perf_counter,
+        rng: random.Random | None = None,
+    ) -> None:
         self.cfg = cfg.combat
+        self._rng = rng or random.Random()
         self.control = cfg.control
         self._clock = clock
         self.phase = Phase.ACQUIRE  # where the sequence is
@@ -73,7 +79,7 @@ class CombatBrain:
         if now < self._ready_at:
             return None
         # Same never-early pad as RotationPolicy (up to 10 % of the GCD).
-        self._ready_at = now + (self.control.gcd_ms / 1000.0) * (1.0 + random.random() * 0.1)
+        self._ready_at = now + (self.control.gcd_ms / 1000.0) * (1.0 + self._rng.random() * 0.1)
         return Action(key=key, hold_ms=self.control.key_hold_ms[0], reason=reason)
 
     def _form(self, p: PlayerState) -> str:

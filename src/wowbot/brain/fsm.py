@@ -7,6 +7,9 @@ for ``combat.enabled: false``; the combat loop lives in ``combat.py``.
 from __future__ import annotations
 
 import logging
+import random
+import time
+from collections.abc import Callable
 from enum import Enum
 
 from ..config import Settings
@@ -26,11 +29,19 @@ class State(str, Enum):
 
 
 class Brain:
-    def __init__(self, cfg: Settings) -> None:
+    def __init__(
+        self,
+        cfg: Settings,
+        clock: Callable[[], float] = time.perf_counter,
+        rng: random.Random | None = None,
+    ) -> None:
+        # clock and rng (the GCD pad): injectable so tools/replay.py can re-run a
+        # recorded session on its clock with the same pads.
         self.cfg = cfg
         self.state: State | Phase = State.IDLE
-        self.policy = RotationPolicy(cfg.control)
-        self.combat = CombatBrain(cfg) if cfg.combat.enabled else None
+        rng = rng or random.Random()
+        self.policy = RotationPolicy(cfg.control, clock=clock, rng=rng)
+        self.combat = CombatBrain(cfg, clock=clock, rng=rng) if cfg.combat.enabled else None
         if self.combat is not None:
             self.state = self.combat.state
 

@@ -6,10 +6,10 @@
 
 ## What Changes
 
-- **Session recording**: when `telemetry.enabled`, each session writes a folder `data/telemetry/<session>/` with downscaled JPEG frames (at a configurable rate, default 2 Hz, and always on an action) and a `decisions.jsonl` line per loop tick: timestamp, targets (bbox, reaction, name, level), brain state, action, per-stage timings.
+- **Session recording**: when `telemetry.enabled`, each session writes a folder `data/telemetry/<session>/` with `session.json` (start time, client, frame size, the settings used), downscaled JPEG frames (at a configurable rate, default 2 Hz, and always on an action), a `decisions.jsonl` line per loop tick (timestamp, targets with bbox, reaction, name and level, the decoded bridge reading, brain state, action with its reason, per-stage timings) and `summary.json` at the end (ticks, frames written and dropped, size, whether the cap was hit).
 - **Background writer**: frames are encoded and written on a worker thread with a bounded queue; when the queue is full, frames are dropped and counted, and the loop is never blocked.
 - **Size cap**: `telemetry.max_session_mb` (default 500) stops frame writing when reached; decisions keep being logged.
-- **Replay of sessions**: `tools/replay.py --session <dir>` re-runs perception and the brain over a recorded session and prints where decisions differ from the recording.
+- **Replay of sessions**: `tools/replay.py --session <dir>` re-runs the brain over a recorded session, fed the recorded targets and bridge readings on the recorded clock, and prints the actions that differ from the recording. With `--perception` it also re-runs the detector and the reaction classifier on the saved frames, uses those targets on frame ticks, and reports frames whose hostile-plate count differs. The bridge strip isn't re-decoded: JPEG and downscaling destroy it, so the recorded reading is used.
 
 ## Capabilities
 
