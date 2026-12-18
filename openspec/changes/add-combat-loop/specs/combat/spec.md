@@ -63,3 +63,55 @@ The brain SHALL send no key on a frame without a bridge reading, and none while 
 #### Scenario: Player died
 - **WHEN** the bridge reports the player dead
 - **THEN** no key is sent until the player is alive again, and the brain then starts by finding a target
+
+### Requirement: Emergency in a fight
+When `combat.emergency.key` is set and player health falls below `combat.emergency.below_hp` while pulling or fighting, the brain SHALL press the emergency key at the next GCD slot, before Maul, and SHALL NOT press it again for `combat.emergency.cooldown_s`.
+
+#### Scenario: Health drops mid-fight
+- **WHEN** health falls to 30 % during a fight with the emergency threshold at 35 %
+- **THEN** the next key is the emergency key, then Maul, and the emergency key is not pressed again within its cooldown
+
+#### Scenario: No emergency key
+- **WHEN** `combat.emergency.key` is not set
+- **THEN** the fight goes on with Maul only
+
+### Requirement: Loot after a kill
+When `combat.loot.key` is set, after a fight ends with the target dead and the player out of combat, the brain SHALL press the loot key once while the corpse is still selected and wait `combat.loot.wait_s` before the health check.
+
+#### Scenario: Kill then loot
+- **WHEN** the target dies and combat drops
+- **THEN** the loot key is sent once, and no other key is sent for `combat.loot.wait_s`
+
+#### Scenario: Still in combat
+- **WHEN** the target dies but the player stays in combat
+- **THEN** no loot key is sent and the brain looks for the next target
+
+### Requirement: Eat and drink
+Out of combat after the heal step, the brain SHALL rest when health is below `combat.rest.eat_below_hp` and a food key is set, or mana is known and below `combat.rest.drink_below_mana` and a drink key is set: return to caster form, press the needed keys, and wait until health reaches `combat.rest.until_hp` and mana reaches `combat.rest.until_mana`, until `combat.rest.timeout_s`, or until the player enters combat.
+
+#### Scenario: Low mana after a fight
+- **WHEN** a fight ends with the player out of combat at 90 % HP and 20 % mana, the drink key set and the threshold at 40 %
+- **THEN** the keys are the bear-form key, then the drink key, and the brain waits until mana reaches the resume level before pressing the target key
+
+#### Scenario: Attacked while resting
+- **WHEN** the player enters combat while resting
+- **THEN** the brain stops resting and looks for a target
+
+### Requirement: Facing and range by error feedback
+During a fight, for each new UI error after the fight started, the brain SHALL turn a step on "target not in front" (toward the hostile plate nearest the screen centre, or `combat.movement.default_turn` when no hostile plate is visible) and walk a step forward on "out of range", and SHALL send no other key until the step is over.
+
+#### Scenario: Mob behind the player
+- **WHEN** a "target not in front" error arrives during a fight and no hostile plate is on screen
+- **THEN** the default turn key is held for `combat.movement.turn_step_ms`, and Maul follows after it
+
+#### Scenario: Mob left of centre
+- **WHEN** a "target not in front" error arrives and the only hostile plate is left of the screen centre
+- **THEN** the turn-left key is held
+
+#### Scenario: Out of range
+- **WHEN** an "out of range" error arrives during a fight
+- **THEN** the forward key is held for `combat.movement.forward_step_ms`
+
+#### Scenario: Old error
+- **WHEN** the last UI error is from before the fight started
+- **THEN** no movement key is sent

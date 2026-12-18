@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import heapq
 import logging
+import random
 import threading
 import time
 from collections.abc import Callable
@@ -79,9 +80,13 @@ class InputController:
             return set(self._held)
 
     def perform(self, action) -> bool:
-        """Tap ``action.key`` for a humanized duration. True if it was sent."""
-        hold = humanize.hold_ms(self.cfg.key_hold_ms[0], self.cfg.key_hold_ms[1],
-                                self.cfg.jitter_sigma)
+        """Tap ``action.key`` for a humanized duration, or hold a movement key for
+        ``action.hold_ms`` (within 5 %). True if it was sent."""
+        if getattr(action, "move", False):
+            hold = action.hold_ms * (0.95 + random.random() * 0.1)
+        else:
+            hold = humanize.hold_ms(self.cfg.key_hold_ms[0], self.cfg.key_hold_ms[1],
+                                    self.cfg.jitter_sigma)
         return self.hold(action.key, hold, reason=getattr(action, "reason", ""))
 
     def hold(self, key: str, duration_ms: float, reason: str = "") -> bool:

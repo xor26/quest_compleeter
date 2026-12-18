@@ -99,7 +99,8 @@ def test_session_folder_and_records(tmp_path: Path) -> None:
     assert info["settings"]["telemetry"]["frame_hz"] == 2.0
     first, second = lines(rec)
     assert first["frame"] == "frames/000000.jpg" and (rec.dir / first["frame"]).exists()
-    assert first["action"] == {"key": "1", "reason": "maul", "hold_ms": 40}
+    assert first["action"] == {"key": "1", "reason": "maul", "hold_ms": 40, "move": False}
+    assert first["frame_width"] == 80
     assert first["targets"][0]["name"] == "Boar" and first["targets"][0]["bbox"] == [10, 10, 50, 12]
     assert first["stages"] == {"infer": 12.346}
     assert player_from_dict(first["bridge"]["player"]) == p

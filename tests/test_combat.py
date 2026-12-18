@@ -58,10 +58,14 @@ class Rig:
         self.brain = CombatBrain(settings(**combat), clock=self.clock)
         self.keys: list[str] = []
 
-    def frame(self, p: PlayerState | None, plates=PLATE, dt: float = GCD) -> str | None:
+    def frame(
+        self, p: PlayerState | None, plates=PLATE, dt: float = GCD, width: int | None = 200
+    ) -> str | None:
         """Advance the clock by ``dt`` and run one frame; returns the key sent, if any."""
         self.clock.now += dt
-        action = self.brain.tick(GameState(timestamp=self.clock.now, targets=list(plates), player=p))
+        gs = GameState(timestamp=self.clock.now, targets=list(plates), player=p, frame_width=width)
+        action = self.brain.tick(gs)
+        self.last = action
         if action is not None:
             self.keys.append(action.key)
             return action.key
@@ -311,3 +315,195 @@ def test_brain_keeps_old_cycle_when_disabled() -> None:
     assert brain.combat is None
     action = brain.tick(GameState(timestamp=0.0, targets=PLATE))
     assert action is not None and action.key == "1"
+
+
+# -- iteration 2: emergency ----------------------------------------------------------
+
+
+def _fighting(r: Rig, **kw) -> PlayerState:
+    """Put the rig into the fight phase and return a fighting player state."""
+    r.frame(player(form="bear", target=MOB))
+    assert r.phase is Phase.FIGHT
+    return player(form="bear", target=MOB, in_combat=True, **kw)
+
+
+def test_emergency_before_maul_then_cooldown() -> None:
+    r = Rig(emergency={"key": "f", "below_hp": 35, "cooldown_s": 180}, fight_timeout_s=1000)
+    fighting = _fighting(r)
+    assert r.frame(fighting) == "1"
+    low = replace(fighting, hp_pct=30.0)
+    assert r.frame(low) == "f"
+    assert r.frame(low) == "1"
+    assert [r.frame(low) for _ in range(5)] == ["1"] * 5  # not again within the cooldown
+    assert r.frame(low, dt=180) == "f"
+
+
+def test_emergency_off_without_key() -> None:
+    r = Rig()
+    fighting = _fighting(r, hp_pct=10.0)
+    assert [r.frame(fighting) for _ in range(3)] == ["1"] * 3
+
+
+def test_emergency_while_pulling() -> None:
+    r = Rig(emergency={"key": "f"})
+    r.frame(player(target=MOB))  # bear key
+    assert r.frame(player(form="bear", target=MOB, hp_pct=20.0)) == "f"
+    assert r.phase is Phase.PULL
+    assert r.frame(player(form="bear", target=MOB, hp_pct=20.0)) == "x"
+
+
+# -- iteration 2: loot ---------------------------------------------------------------
+
+
+def test_loot_after_kill_then_wait() -> None:
+    r = Rig(loot={"key": "g", "wait_s": 1.5})
+    fighting = _fighting(r)
+    r.frame(fighting)
+    assert r.frame(replace(fighting, target=DEAD_MOB)) is None
+    corpse = player(form="bear", target=DEAD_MOB)
+    assert r.frame(corpse) == "g"
+    assert r.frame(corpse, dt=1.0) is None  # waiting for auto-loot
+    assert r.frame(corpse, dt=0.7) == "escape"  # then on: healthy, clear corpse
+    assert r.keys.count("g") == 1
+
+
+def test_no_loot_while_still_in_combat() -> None:
+    r = Rig(loot={"key": "g"}, after_fight_s=4)
+    fighting = _fighting(r)
+    r.frame(replace(fighting, target=DEAD_MOB))
+    still = replace(fighting, target=DEAD_MOB)
+    assert r.frame(still, dt=2) is None
+    assert r.frame(still, dt=2.5) == "escape"  # back to acquire: clears the corpse
+    assert "g" not in r.keys
+
+
+def test_no_loot_after_fight_timeout() -> None:
+    r = Rig(loot={"key": "g"}, fight_timeout_s=5)
+    fighting = _fighting(r)
+    r.frame(fighting)
+    assert r.frame(fighting, dt=5) == "escape"
+    assert r.frame(player(form="bear", target=None)) == "tab"
+    assert "g" not in r.keys
+
+
+# -- iteration 2: eat and drink ------------------------------------------------------
+
+
+def test_drink_after_fight() -> None:
+    r = Rig(rest={"drink_key": "8", "drink_below_mana": 40, "until_mana": 95})
+    _to_after_fight(r)
+    tired = player(form="bear", target=None, hp_pct=90.0, mana_pct=20.0)
+    assert r.frame(tired) == "9"
+    caster = replace(tired, form="caster")
+    assert r.frame(caster) == "8"
+    assert r.phase is Phase.REST
+    assert r.frame(replace(caster, mana_pct=60.0), dt=5) is None
+    assert r.frame(replace(caster, mana_pct=96.0), dt=5) == "tab"
+    assert r.keys == ["9", "8", "tab"]
+
+
+def test_heal_then_eat_and_drink() -> None:
+    r = Rig(rest={"eat_key": "7", "drink_key": "8"})
+    _to_after_fight(r)
+    hurt = player(form="caster", target=None, hp_pct=30.0, mana_pct=30.0)
+    assert [r.frame(hurt) for _ in range(2)] == ["q", "e"]
+    assert r.frame(hurt, dt=2.1) == "7"
+    assert r.frame(hurt) == "8"
+    assert r.phase is Phase.REST
+    assert r.frame(replace(hurt, hp_pct=96.0, mana_pct=50.0), dt=5) is None  # mana not back yet
+    assert r.frame(replace(hurt, hp_pct=96.0, mana_pct=97.0), dt=5) == "tab"
+
+
+def test_no_drink_when_mana_unknown() -> None:
+    r = Rig(rest={"drink_key": "8"})
+    _to_after_fight(r)
+    assert r.frame(player(form="bear", target=None, hp_pct=90.0, mana_pct=None)) == "tab"
+
+
+def test_attacked_while_resting() -> None:
+    r = Rig(rest={"eat_key": "7"})
+    _to_after_fight(r)
+    hungry = player(form="caster", target=None, hp_pct=60.0)  # below 70: heal first
+    assert [r.frame(hungry) for _ in range(2)] == ["q", "e"]
+    assert r.frame(replace(hungry, hp_pct=45.0), dt=2.1) == "7"
+    assert r.frame(replace(hungry, hp_pct=50.0, in_combat=True, target=MOB)) == "9"
+    assert r.phase is Phase.BEAR
+
+
+def test_rest_timeout() -> None:
+    r = Rig(rest={"eat_key": "7", "timeout_s": 30})
+    _to_after_fight(r)
+    low = player(form="caster", target=None, hp_pct=40.0)
+    r.frame(low)
+    r.frame(low)
+    assert r.frame(low, dt=2.1) == "7"
+    assert r.frame(low, dt=20) is None
+    assert r.frame(low, dt=11) == "tab"
+
+
+# -- iteration 2: facing and range ---------------------------------------------------
+
+
+def test_turn_default_side_when_mob_behind() -> None:
+    r = Rig(movement={"turn_step_ms": 250, "default_turn": "left"})
+    fighting = _fighting(r)  # baseline error seq 0
+    behind = replace(fighting, ui_error="not_in_front", ui_error_seq=1)
+    assert r.frame(behind, plates=[]) == "a"
+    assert r.last.move and r.last.hold_ms == 250
+    assert r.frame(behind, plates=[], dt=0.2) is None  # still turning; same error not again
+    assert r.frame(behind, plates=[], dt=0.3) == "1"
+
+
+def test_turn_toward_plate_side() -> None:
+    r = Rig()
+    fighting = _fighting(r)
+    left = [Target(bbox=(10, 10, 20, 6), reaction="hostile")]
+    right = [Target(bbox=(170, 10, 20, 6), reaction="hostile")]
+    assert r.frame(replace(fighting, ui_error="not_in_front", ui_error_seq=1), plates=left) == "a"
+    assert r.frame(replace(fighting, ui_error="not_in_front", ui_error_seq=2), plates=right) == "d"
+
+
+def test_forward_on_out_of_range() -> None:
+    r = Rig(movement={"forward_step_ms": 500})
+    fighting = _fighting(r)
+    far = replace(fighting, ui_error="out_of_range", ui_error_seq=1)
+    assert r.frame(far) == "w"
+    assert r.last.move and r.last.hold_ms == 500
+    assert r.frame(far, dt=0.5) is None  # still walking
+    assert r.frame(far, dt=0.2) == "1"
+
+
+def test_old_error_ignored() -> None:
+    r = Rig()
+    r.frame(player(form="bear", target=MOB, ui_error="not_in_front", ui_error_seq=5))
+    fighting = player(form="bear", target=MOB, in_combat=True, ui_error="not_in_front", ui_error_seq=5)
+    assert [r.frame(fighting) for _ in range(3)] == ["1"] * 3
+
+
+def test_other_errors_and_disabled_keys() -> None:
+    r = Rig(movement={"forward": None})
+    fighting = _fighting(r)
+    assert r.frame(replace(fighting, ui_error="no_power", ui_error_seq=1)) == "1"
+    assert r.frame(replace(fighting, ui_error="out_of_range", ui_error_seq=2)) == "1"
+
+
+def test_input_holds_movement_for_its_duration() -> None:
+    from wowbot.brain.policy import Action
+    from wowbot.config import ControlConfig
+    from wowbot.control.input import InputController
+
+    class Ctl(InputController):
+        def __init__(self) -> None:
+            self.cfg = ControlConfig()
+            self.held = []
+
+        def hold(self, key, duration_ms, reason=""):
+            self.held.append((key, duration_ms))
+            return True
+
+    c = Ctl()
+    c.perform(Action("a", 250, "turn", move=True))
+    c.perform(Action("1", 40, "maul"))
+    (k1, d1), (k2, d2) = c.held
+    assert k1 == "a" and 237 <= d1 <= 263
+    assert k2 == "1" and d2 < 200

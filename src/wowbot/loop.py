@@ -164,6 +164,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
                 timestamp=ts,
                 targets=list(targets),
                 player=reading.player if reading is not None else None,
+                frame_width=image.shape[1],
             )
             decided_at = time.perf_counter()
             action = brain.tick(state)
