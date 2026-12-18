@@ -19,6 +19,8 @@ class GameState:
     # Decoded bridge record for this frame; None = bridge disabled, offline,
     # or this frame's strip did not decode (never a previous frame's values).
     player: PlayerState | None = None
+    # Width of the captured frame in px (plate positions are relative to it).
+    frame_width: int | None = None
 
     def gcd_ready(self) -> bool:
         return self.timestamp >= self.gcd_ready_at

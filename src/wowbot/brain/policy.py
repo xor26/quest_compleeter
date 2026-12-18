@@ -22,6 +22,8 @@ class Action:
     key: str
     hold_ms: int
     reason: str = ""
+    # A movement hold (turn, walk): held for hold_ms instead of a short tap.
+    move: bool = False
 
 
 class RotationPolicy:

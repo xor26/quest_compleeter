@@ -109,8 +109,40 @@ class CombatKeys(BaseModel):
     clear_target: str = "escape"
 
 
+class EmergencyConfig(BaseModel):
+    key: str | None = None  # spell or potion usable in bear form; None = off
+    below_hp: float = Field(default=35, gt=0, le=100)
+    cooldown_s: float = Field(default=180, ge=0)  # the brain won't press it again before this
+
+
+class LootConfig(BaseModel):
+    key: str | None = None  # "Interact with target"; needs auto-loot on; None = off
+    wait_s: float = Field(default=1.5, ge=0)
+
+
+class RestConfig(BaseModel):
+    eat_key: str | None = None  # None = never eat
+    drink_key: str | None = None  # None = never drink
+    eat_below_hp: float = Field(default=50, gt=0, le=100)
+    drink_below_mana: float = Field(default=40, gt=0, le=100)
+    until_hp: float = Field(default=95, gt=0, le=100)
+    until_mana: float = Field(default=95, gt=0, le=100)
+    timeout_s: float = Field(default=30, gt=0)
+
+
+class MovementConfig(BaseModel):
+    """Error-driven facing and range steps in a fight. A key set to None turns that part off."""
+
+    turn_left: str | None = "a"
+    turn_right: str | None = "d"
+    forward: str | None = "w"
+    turn_step_ms: int = Field(default=250, gt=0)  # ~45 degrees at WoW's ~180 deg/s
+    forward_step_ms: int = Field(default=500, gt=0)
+    default_turn: Literal["left", "right"] = "left"  # when no hostile plate is on screen
+
+
 class CombatConfig(BaseModel):
-    """Bear-only druid loop (openspec change add-combat-loop, iteration 1)."""
+    """Bear-only druid loop (openspec change add-combat-loop)."""
 
     # False keeps the old key cycle (control.keybinds.rotation). True needs the bridge.
     enabled: bool = False
@@ -125,6 +157,10 @@ class CombatConfig(BaseModel):
     # After a kill: wait this long for combat to drop (else another mob is on us).
     after_fight_s: float = Field(default=4.0, gt=0)
     heal_timeout_s: float = Field(default=10.0, gt=0)
+    emergency: EmergencyConfig = Field(default_factory=EmergencyConfig)
+    loot: LootConfig = Field(default_factory=LootConfig)
+    rest: RestConfig = Field(default_factory=RestConfig)
+    movement: MovementConfig = Field(default_factory=MovementConfig)
 
 
 class SafetyConfig(BaseModel):

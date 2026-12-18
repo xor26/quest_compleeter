@@ -219,9 +219,11 @@ class Recorder:
             "frame": None,
             "targets": [target_to_dict(t) for t in targets],
             "bridge": reading_to_dict(reading),
+            "frame_width": int(frame.shape[1]) if frame is not None else None,
             "state": state,
             "action": (
-                {"key": action.key, "reason": action.reason, "hold_ms": action.hold_ms}
+                {"key": action.key, "reason": action.reason, "hold_ms": action.hold_ms,
+                 "move": bool(getattr(action, "move", False))}
                 if action is not None else None
             ),
             "stages": {k: round(v, 3) for k, v in (stages or {}).items()},

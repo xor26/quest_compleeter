@@ -76,6 +76,28 @@ combat:
   fight_timeout_s: 60
   after_fight_s: 4        # combat must drop within this after a kill, else fight on
   heal_timeout_s: 10
+  emergency:              # pressed once in a fight below below_hp, then not for cooldown_s
+    key: null             # a bear-form spell or a potion; null = off
+    below_hp: 35
+    cooldown_s: 180
+  loot:                   # after a kill, out of combat; needs auto-loot on in the game
+    key: null             # your "Interact with target" key; null = off
+    wait_s: 1.5
+  rest:                   # after the heal, in caster form; sits until until_hp/until_mana
+    eat_key: null         # null = never eat
+    drink_key: null       # null = never drink
+    eat_below_hp: 50
+    drink_below_mana: 40
+    until_hp: 95
+    until_mana: 95
+    timeout_s: 30
+  movement:               # in a fight: one step per "not in front" / "out of range" error
+    turn_left: a          # null turns that part off
+    turn_right: d
+    forward: w
+    turn_step_ms: 250     # about 45 degrees; tune in game
+    forward_step_ms: 500
+    default_turn: left    # when no hostile nameplate is on screen
 
 safety:
   dry_run: true           # --live flips this; live input starts PAUSED until pause_hotkey is pressed

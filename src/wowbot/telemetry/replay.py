@@ -134,7 +134,8 @@ def replay_session(
                 targets = seen
         bridge = rec.get("bridge") or {}
         player = player_from_dict(bridge["player"]) if bridge.get("player") else None
-        gs = GameState(timestamp=rec["ts"], targets=targets, player=player)
+        gs = GameState(timestamp=rec["ts"], targets=targets, player=player,
+                       frame_width=rec.get("frame_width"))
         action = brain.tick(gs)
         if rec.get("action"):
             a = rec["action"]

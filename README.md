@@ -134,14 +134,27 @@ in-game check, API and troubleshooting: `docs/bridge.md`. Strip format:
 ## Combat loop (druid, bear only)
 
 With `combat.enabled: true` (needs `bridge.enabled: true`) the brain runs a
-first, bear-only loop: `Tab` to a valid target, bear form (`9`), Faerie Fire
-(`x`), Maul (`1`) once per GCD until the target dies; then, out of combat
-below 70 % HP, caster form (`9`), Rejuvenation (`q`) and Regrowth (`e`), and
-repeat. Keys, threshold and timeouts are under `combat:` in
-`configs/settings.yaml`. It doesn't walk, turn or loot yet: Faerie Fire has
-to pull the mob to you. Start in caster form on clients that don't report the
-form (all but `modern`). The HUD shows the loop's state and the reason for
-each key. Spec: `openspec/changes/add-combat-loop/`.
+bear-only loop: `Tab` to a valid target, bear form (`9`), Faerie Fire (`x`),
+Maul (`1`) once per GCD until the target dies; then, out of combat, loot,
+and below 70 % HP caster form (`9`), Rejuvenation (`q`) and Regrowth (`e`),
+eat and drink if low, and repeat. All keys, thresholds and timeouts are under
+`combat:` in `configs/settings.yaml`.
+
+- **Emergency** (`combat.emergency.key`, off until set): pressed once in a
+  fight below `below_hp`, then not again for `cooldown_s`. Use a bear-form
+  spell or a potion.
+- **Loot** (`combat.loot.key`, off until set): your "Interact with target"
+  key, pressed once on the corpse after combat drops. Turn auto-loot on.
+- **Eat and drink** (`combat.rest.eat_key` / `drink_key`, off until set):
+  after the heal, in caster form, until health and mana are back to 95 %.
+- **Facing and range**: each "target not in front" error in a fight turns a
+  step (`a`/`d`, 250 ms, about 45 degrees) toward the nearest hostile plate,
+  or left when none is on screen; each "out of range" error walks a step
+  (`w`). Set a key to `null` to turn that part off; tune `turn_step_ms`.
+
+Start in caster form on clients that don't report the form (all but
+`modern`). The HUD shows the loop's state and the reason for each key. Spec:
+`openspec/changes/add-combat-loop/`.
 
 ## Spec-driven workflow
 
