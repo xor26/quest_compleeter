@@ -4,11 +4,11 @@
 
 To complete quests, the bot has to get from one place to another: to a quest giver, to the area where the quest mobs are, and back. The combat loop only moves a few steps toward a selected target. Once the bridge reports position and zone, the bot can travel to points and follow routes.
 
-Navigation must work the same on all three supported clients (1.12.1, 2.4.3, 3.3.5a) and must not need anything from the server or from the client's game files. It uses only what the bridge reports and what the bot measures itself.
+Navigation must not need anything from the server or from the client's game files. It uses only what the bridge reports and what the bot measures itself.
 
 ## What Changes
 
-- **Coordinates without game files**: positions stay in the bridge's zone-relative map units (0–1). The yards-per-map-unit scale of each zone is **measured by the bot**: hold forward for a known time at run speed (~7 yd/s), compare the distance moved on the map, and cache the result per zone in `data/zone_scale.json`. Zone keys are the quest database's zone ids (see `add-quest-automation`), so the same key means the same zone on every client.
+- **Coordinates without game files**: positions stay in the bridge's zone-relative map units (0–1). The yards-per-map-unit scale of each zone is **measured by the bot**: hold forward for a known time at run speed (~7 yd/s), compare the distance moved on the map, and cache the result per zone in `data/zone_scale.json`. Zone keys are the quest database's zone ids (see `add-quest-automation`).
 - **Go-to-point travel**: turn toward a target point (facing from the bridge where available, otherwise estimated from the last few positions while moving), hold forward, stop inside the arrival radius. Quest planning uses this to reach the spawn areas and NPC positions from the quest database.
 - **Routes**: a route is a named list of waypoints (`zone`, `x`, `y`) in `data/routes/*.json`. **Record mode** (`tools/record_route.py`) saves a waypoint every N yards while the operator walks the path. Routes are for paths where straight-line travel gets stuck (around mountains, through towns, into caves). Looped (grind) and one-way (travel) routes are supported.
 - **Stuck recovery**: if the position does not change by more than M yards in T seconds while moving forward, try jump, then strafe left/right, then step back; give up after K attempts and stop with a log line.

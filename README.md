@@ -101,7 +101,7 @@ python tools/replay.py --frames data/frames               # re-run the detector 
 python tools/replay.py --session data/telemetry/<session> # re-run the brain over a recorded session, list changed actions
 python tools/export_model.py                              # best.pt -> ONNX / OpenVINO
 python tools/bench_detection.py --threads 2,4 --load 8    # per-stage latency under CPU load
-python tools/install_addon.py --client wotlk --addons-dir <AddOns>  # bridge addon (vanilla|tbc|wotlk|modern)
+python tools/install_addon.py --addons-dir <AddOns> --interface <n>  # bridge addon (12.x client)
 ```
 
 ## Session recordings
@@ -121,12 +121,12 @@ not deleted automatically.
 ## Bridge addon
 
 `addon/QuestCompleeterBridge` paints the player's state (HP, power, target,
-cooldowns, range, map position, zone, facing, last UI error) into a 104 px
-strip at the top-left of the screen; the bot decodes it every frame. It
-supports the 1.12.1, 2.4.3 and 3.3.5a clients, and a modern 12.x client
-(`modern`), where HP and power are secret to addons: there the addon paints
-HP, mana, current power and target HP as colour-curve blocks (124 px strip). Install it per client with
-`tools/install_addon.py`, set `wow.client` and `bridge.enabled: true`, and
+cooldowns, range, map position, zone, facing, form, last UI error) into a
+108 px strip at the top-left of the screen; the bot decodes it every frame. It
+runs on the modern 12.x client, where HP and power are secret to addons: the
+addon paints HP, mana, current power and target HP as colour-curve blocks.
+Install it with `tools/install_addon.py` (set `wow.interface` and
+`wow.addons_dir` first), set `bridge.enabled: true`, and
 check `/qcb selftest` in game: the HUD shows `SELFTEST OK`. Full setup,
 in-game check, API and troubleshooting: `docs/bridge.md`. Strip format:
 `addon/README.md`.
@@ -152,8 +152,8 @@ eat and drink if low, and repeat. All keys, thresholds and timeouts are under
   or left when none is on screen; each "out of range" error walks a step
   (`w`). Set a key to `null` to turn that part off; tune `turn_step_ms`.
 
-Start in caster form on clients that don't report the form (all but
-`modern`). The HUD shows the loop's state and the reason for each key. Spec:
+If the strip reports no form (form unavailable), start in caster form: the
+loop then assumes the form it last pressed for. The HUD shows the loop's state and the reason for each key. Spec:
 `openspec/changes/add-combat-loop/`.
 
 ## Spec-driven workflow
@@ -164,8 +164,8 @@ Start in caster form on clients that don't report the form (all but
 
 ## Safety / scope
 
-- Target: the operator's **own servers** only, with the 1.12.1, 2.4.3 and 3.3.5a clients
-  and a modern 12.x client on a private server. Blizzard's official servers are out of scope.
+- Target: the operator's **own private server** only, with a modern 12.x client.
+  Blizzard's official servers are out of scope.
 - `safety.dry_run` defaults to **true**. `--live` sends real keypresses (SendInput),
   so only use it where automation is allowed.
 - Live input starts **paused**; the operator arms it with `safety.pause_hotkey` (F11)

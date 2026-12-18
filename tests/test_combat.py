@@ -36,7 +36,7 @@ TAPPED = replace(MOB, tapped_by_other=True)
 
 def player(form: str | None = "caster", target: TargetState | None = None, **kw) -> PlayerState:
     base = PlayerState(
-        client="modern", counter=0, hp_pct=100.0, level=10, in_combat=False, dead=False,
+        counter=0, hp_pct=100.0, level=10, in_combat=False, dead=False,
         ghost=False, power_pct=100, power_type="mana", casting=False, channeling=False,
         target=target, target_available=True, in_range=None, gcd_s=None, spells=(),
         map_x=None, map_y=None, zone_id=None, facing=None, ui_error=None, ui_error_seq=0,

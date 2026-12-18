@@ -7,5 +7,5 @@
 - [ ] 1.5 `tools/record_route.py` + route JSON schema; `nav/follower.py` (loop/one-way); tests with a scripted position stream.
 - [ ] 1.6 `nav/stuck.py`: detection and recovery ladder; tests.
 - [ ] 1.7 FSM integration: `travel` state, pause/resume around combat.
-- [ ] 1.8 Live, once per client (1.12.1, 2.4.3, 3.3.5a): calibrate a starting zone, go to 3 points 100–200 yards away, and follow a recorded 300-yard route 3 times without intervention.
+- [ ] 1.8 Live: calibrate a starting zone, go to 3 points 100–200 yards away, and follow a recorded 300-yard route 3 times without intervention.
 - [ ] 1.9 `pytest -q`, `ruff check .`, `openspec validate add-navigation --strict`.

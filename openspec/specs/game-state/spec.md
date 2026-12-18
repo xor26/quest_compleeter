@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Give the bot the player's exact state (health, power, casting, target, cooldowns, range, position, zone, facing, UI errors, free bag slots) on the 1.12.1, 2.4.3 and 3.3.5a clients, read only from pixels a small addon paints on screen: no memory reading and no data from the server. Fields a client cannot provide are reported as unavailable, never as zero, and a stale, unreadable or wrong-client strip is reported as offline instead of being guessed.
+Give the bot the player's exact state (health, power, casting, target, cooldowns, range, position, zone, facing, UI errors, free bag slots) on the operator's modern 12.x client, read only from pixels a small addon paints on screen: no memory reading and no data from the server. Fields a client cannot provide are reported as unavailable, never as zero, and a stale, unreadable or wrong-version strip is reported as offline instead of being guessed.
 
 ## Requirements
 

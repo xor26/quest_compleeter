@@ -14,15 +14,15 @@ The import tool SHALL produce, for each quest in the requested zones and client,
 - **THEN** the import tool exits with an error naming the client, and the planner refuses to start
 
 ### Requirement: Quest progress from the client
-The bot SHALL know each active quest's identity, completion flag and objective counters from the bridge, and SHALL treat that as the source of truth for progress. Where the client does not expose quest ids, the bot SHALL identify the quest by title and level against the database.
+The bot SHALL know each active quest's identity, completion flag and objective counters from the bridge, and SHALL treat that as the source of truth for progress.
 
 #### Scenario: Objective counter updates
 - **WHEN** the player kills a quest creature
 - **THEN** the decoded quest record shows the objective counter increased within one second
 
-#### Scenario: Quest without id on 1.12.1
-- **WHEN** the 1.12.1 client reports a quest by title and level only
-- **THEN** the bot resolves it to the matching database quest, or marks it unknown and skips it if there is no single match
+#### Scenario: Quest not in the database
+- **WHEN** the client reports an active quest whose id is not in the database
+- **THEN** the bot marks it unknown and skips it
 
 ### Requirement: Quest execution
 For each quest in the configured plan, the planner SHALL travel to the giver, accept the quest, complete each objective using navigation and the combat loop, travel to the ender, and turn the quest in, checking progress after every step.

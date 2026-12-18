@@ -21,6 +21,8 @@
 
 ## 4. Verify
 
+> **Superseded (2026-12-18):** the old clients were dropped and the strip moved to record version 3 in `modern-only-bridge`. This change's `game-state` spec delta was folded into that change, and the open live tasks 4.1-4.4 moved there as tasks 5.1-5.4 (run them there, against record v3). Nothing below was done live.
+
 - [ ] 4.1 Live (operator, modern client): `/qcb selftest` decodes exactly; record the curve full-scale value (open question 1) and the client build and Interface (open question 3) in `design.md`.
 - [ ] 4.2 Live: druid in caster, cat and bear form, in and out of combat, with and without a target: decoded HP, mana, energy/rage and target HP within 1 % of the game's frames over 5 minutes. Record whether mana is read in forms (open question 2) and which form ids appear (open question 4).
 - [ ] 4.3 Only if 4.2 shows mana is unavailable in forms: implement the alternate-mana-bar fallback (design decision 8) with a synthetic-frame test, then repeat 4.2.

@@ -101,9 +101,7 @@ def run(cfg: Settings, *, preview: bool = True) -> int:
     hotkeys.start()
     _arm_check(safety, hotkeys, cfg.window.title)
     metrics = LatencyTracker()
-    bridge = BridgeReader.from_config(cfg.bridge, cfg.wow.client) if cfg.bridge.enabled else None
-    if bridge is not None:
-        log.info("bridge: expecting the %s client's strip", cfg.wow.client)
+    bridge = BridgeReader.from_config(cfg.bridge) if cfg.bridge.enabled else None
     window = (
         PreviewWindow(max_width=cfg.preview.max_width, fps=cfg.preview.fps) if preview else None
     )
